@@ -3,12 +3,20 @@
 
 <head>
 
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<!-- Loaded without blocking the parser: the app boots (and works offline)
+     even when the CDN is slow or unreachable. initSupabase() retries until
+     the library shows up, so cloud auth still attaches when it arrives. -->
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" async></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Momento</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🗓️%3C/text%3E%3C/svg%3E">
-    <link rel="stylesheet" href="./style.css">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <!-- Material Symbols (Google icons) are SELF-HOSTED and subsetted to the
+         icons this app actually uses: assets/material-symbols-rounded.woff2
+         (133 KB) is declared in style.css. No CDN dependency, so the icons
+         work offline and never fall back to raw emoji. -->
+    <link rel="stylesheet" href="./style.css?v=10.0.0">
 </head>
 
 <body>
@@ -135,7 +143,7 @@
     
     <div id="preset-sidebar" class="preset-sidebar" data-widget="tools-sidebar">
         <button type="button" id="sidebar-toggle-btn" class="sidebar-toggle-btn" data-widget="sidebar-toggle" onclick="toggleSidebar()" title="Toggle Presets">
-            <span id="sidebar-arrow">&#9664;</span> Tools
+            <span id="sidebar-arrow">‹</span> Tools
         </button>
 
         <div class="sidebar-content">
@@ -392,55 +400,64 @@
 
     
     
-    <div id="music-page" class="music-page hidden" data-widget="music-page">
-        <div class="music-page-header">
-            <div>
-                <h2>🎵 Focus &amp; Music</h2>
+        <div id="music-page" class="music-page hidden" data-widget="music-page">
+        <div class="fx-aurora" aria-hidden="true">
+            <span class="fx-orb fx-orb-1"></span>
+            <span class="fx-orb fx-orb-2"></span>
+            <span class="fx-orb fx-orb-3"></span>
+            <span class="fx-grid-lines"></span>
+        </div>
+
+        <div class="music-page-header fx-header">
+            <div class="fx-header-titles">
+                <div class="fx-eyebrow"><span class="fx-pulse-dot"></span> Deep work studio</div>
+                <h2>🎵 Focus & Music</h2>
                 <p class="music-page-sub">Search free tracks · your library · focus timer</p>
             </div>
-            <button type="button" class="btn-cancel" onclick="closeMusicPage()">Close</button>
+            <button type="button" class="btn-cancel fx-close-btn" onclick="closeMusicPage()">✕</button>
         </div>
-        <div class="music-page-grid music-page-grid-2">
-            <section class="music-panel" data-widget="music-search">
-                <h3 class="music-search-heading">🔍 Search music <span class="beta-tag" title="">BETA</span></h3>
-                <div class="beta-tooltip" id="music-beta-tip" hidden>
-                    This feature may not work properly on the desktop app due to current YouTube guidelines.
-                    Please visit <a href="https://momento-silk.vercel.app" target="_blank" rel="noopener">https://momento-silk.vercel.app</a>
-                    if you want music with fewer limits, or use an app like Spotify / Amazon Music.
-                </div>
-                <p class="music-hint">Search any song or artist online</p>
-                <div class="music-search-row">
-                    <input type="text" id="music-search-input" class="music-search-input" placeholder="Search for any song or artist..." onkeydown="if(event.key==='Enter')searchFreeMusic()">
-                    <button type="button" class="btn-primary" onclick="searchFreeMusic()">Search</button>
-                </div>
-                <div id="music-search-status" class="music-track-label"></div>
-                <ul id="music-search-results" class="music-search-results"></ul>
-            </section>
 
-            <section class="music-panel" data-widget="music-library">
-                <h3>📁 Your library</h3>
-                <p class="music-hint">Saved on this device between sessions</p>
-                <div class="music-local-row">
-                    <input type="file" id="local-audio-input" accept="audio/*" multiple hidden onchange="loadLocalTracks(event)">
-                    <button type="button" class="btn-info" onclick="document.getElementById('local-audio-input').click()">+ Add files</button>
+        <div class="fx-focus-layout">
+            <!-- ============ HERO TIMER ============ -->
+            <section class="fx-card fx-hero-card" data-widget="music-focus">
+                <div class="fx-hero-glow" aria-hidden="true"></div>
+                <div class="fx-hero-head">
+                    <h3 class="fx-card-title">🎯 Focus timer</h3>
+                    <span class="fx-chip" id="music-focus-phase">Work Session</span>
                 </div>
-                <ul id="local-track-list" class="local-track-list">
-                    <li class="music-track-label">No tracks yet, add some files</li>
-                </ul>
-            </section>
 
-            <section class="music-panel music-focus-panel" data-widget="music-focus">
-                <h3>🎯 Focus timer</h3>
-                <p class="music-hint">Pomodoro while you listen</p>
-                <div class="focus-task-name" id="music-focus-task">Current task (optional)</div>
-                <div class="focus-timer" id="music-focus-timer">25:00</div>
-                <div class="focus-phase" id="music-focus-phase">Work Session</div>
-                <div class="focus-controls">
-                    <button id="music-focus-start" onclick="toggleFocusTimer()">▶ Start</button>
-                    <button onclick="resetFocusTimer()">↺ Reset</button>
-                    <button onclick="skipFocusPhase()">⏭ Skip</button>
+                <div class="fx-ring-wrap">
+                    <svg class="fx-ring" viewBox="0 0 260 260" aria-hidden="true">
+                        <defs>
+                            <linearGradient id="fxRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                                <stop offset="0%" style="stop-color: var(--fx-primary)" />
+                                <stop offset="50%" style="stop-color: var(--fx-secondary)" />
+                                <stop offset="100%" style="stop-color: var(--fx-tertiary)" />
+                            </linearGradient>
+                            <filter id="fxRingGlow" x="-60%" y="-60%" width="220%" height="220%">
+                                <feGaussianBlur stdDeviation="7" result="blur" />
+                                <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+                            </filter>
+                        </defs>
+                        <circle class="fx-ring-track" cx="130" cy="130" r="112" />
+                        <circle class="fx-ring-progress" id="fx-ring-progress" cx="130" cy="130" r="112" filter="url(#fxRingGlow)" />
+                        <circle class="fx-ring-ticks" cx="130" cy="130" r="122" />
+                    </svg>
+                    <div class="fx-ring-center">
+                        <div class="focus-timer fx-timer-text" id="music-focus-timer">25:00</div>
+                        <div class="focus-phase fx-phase-text" id="music-focus-phase-text">Work Session</div>
+                    </div>
                 </div>
-                <div class="focus-micro">
+
+                <div class="focus-task-name fx-task-name" id="music-focus-task">Current task (optional)</div>
+
+                <div class="focus-controls fx-controls">
+                    <button id="music-focus-start" class="fx-btn fx-btn-primary" onclick="toggleFocusTimer()">▶ Start</button>
+                    <button class="fx-btn" onclick="resetFocusTimer()">↺ Reset</button>
+                    <button class="fx-btn" onclick="skipFocusPhase()">⏭ Skip</button>
+                </div>
+
+                <div class="focus-micro fx-micro">
                     <div class="focus-micro-header">
                         <strong>Micro-tasks</strong>
                     </div>
@@ -451,6 +468,63 @@
                     </div>
                 </div>
             </section>
+
+            <!-- ============ STATS + CHART ============ -->
+            <div class="fx-side-column">
+                <section class="fx-card fx-stats-card">
+                    <div class="fx-card-head">
+                        <h3 class="fx-card-title">📊 Focus stats</h3>
+                        <span class="fx-chip fx-chip-soft" id="fx-stats-range">Last 7 days</span>
+                    </div>
+                    <div class="fx-stat-grid">
+                        <div class="fx-stat">
+                            <div class="fx-stat-value" id="fx-stat-time">0m</div>
+                            <div class="fx-stat-label" id="fx-stat-time-label">Total focused time</div>
+                            <div id="fx-stat-delta"></div>
+                        </div>
+                        <div class="fx-stat">
+                            <div class="fx-stat-value" id="fx-stat-tasks">0</div>
+                            <div class="fx-stat-label">Tasks done</div>
+                        </div>
+                        <div class="fx-stat">
+                            <div class="fx-stat-value" id="fx-stat-streak">0</div>
+                            <div class="fx-stat-label">Day streak</div>
+                        </div>
+                    </div>
+                    <div class="fx-chart" id="fx-focus-chart" aria-label="Focus minutes over the last 7 days"></div>
+                </section>
+
+                <section class="fx-card" data-widget="music-search">
+                    <div class="fx-card-head">
+                        <h3 class="fx-card-title">🔍 Search music <span class="beta-tag">BETA</span></h3>
+                    </div>
+                    <div class="beta-tooltip" id="music-beta-tip" hidden>
+                        This feature may not work properly on the desktop app due to current YouTube guidelines.
+                        Please visit <a href="https://momento-silk.vercel.app" target="_blank" rel="noopener">https://momento-silk.vercel.app</a>
+                        if you want music with fewer limits, or use an app like Spotify / Amazon Music.
+                    </div>
+                    <div class="music-search-row">
+                        <input type="text" id="music-search-input" class="music-search-input" placeholder="Search for any song or artist..." onkeydown="if(event.key==='Enter')searchFreeMusic()">
+                        <button type="button" class="btn-primary" onclick="searchFreeMusic()">Search</button>
+                    </div>
+                    <div id="music-search-status" class="music-track-label"></div>
+                    <ul id="music-search-results" class="music-search-results"></ul>
+                </section>
+
+                <section class="fx-card" data-widget="music-library">
+                    <div class="fx-card-head">
+                        <h3 class="fx-card-title">📁 Your library</h3>
+                        <span class="fx-chip fx-chip-soft">On device</span>
+                    </div>
+                    <div class="music-local-row">
+                        <input type="file" id="local-audio-input" accept="audio/*" multiple hidden onchange="loadLocalTracks(event)">
+                        <button type="button" class="btn-info" onclick="document.getElementById('local-audio-input').click()">+ Add files</button>
+                    </div>
+                    <ul id="local-track-list" class="music-track-list">
+                        <li class="music-track-label">No tracks yet, add some files</li>
+                    </ul>
+                </section>
+            </div>
         </div>
         <div id="yt-player-slot" style="position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;"></div>
         <audio id="stream-audio" preload="none" crossorigin="anonymous"></audio>
@@ -469,12 +543,13 @@
             <button type="button" id="np-loop-btn" class="np-loop-btn" onclick="toggleMusicLoop()" title="Repeat track">🔁</button>
             <input type="range" id="np-volume" min="0" max="100" value="40" oninput="setMusicVolume(this.value)" title="Volume">
             <button type="button" class="np-open" id="np-music-open" title="Open music">♫</button>
+            <button type="button" class="np-close" id="np-close-btn" onclick="hideNowPlaying()" title="Hide the now playing bar">✕</button>
         </div>
     </div>
 
-    
-    
-    <div id="crates-page" class="crates-page hidden">
+    <div id="app-screen-backdrop" class="app-screen-backdrop hidden" aria-hidden="true" onclick="closeActiveAppScreen()"></div>
+
+    <div id="crates-page" class="crates-page hidden" role="dialog" aria-modal="true" aria-hidden="true">
         <div class="crates-page-header">
             <div>
                 <h2>📦 Crates</h2>
@@ -545,6 +620,12 @@
             <button onclick="toggleTodoDrawer()" class="close-btn">&#10005;</button>
         </div>
         <p class="todo-drawer-hint">These stay until you complete them, penalty for late completion</p>
+        <div class="todo-stats-row" id="todo-stats-row" aria-label="To-do statistics">
+            <div class="todo-stat"><b id="todo-stat-total">0</b><span>Total</span></div>
+            <div class="todo-stat"><b id="todo-stat-active">0</b><span>Active</span></div>
+            <div class="todo-stat"><b id="todo-stat-overdue">0</b><span>Overdue</span></div>
+            <div class="todo-stat"><b id="todo-stat-done">0</b><span>Done</span></div>
+        </div>
         <ul id="todo-list"></ul>
         <div class="todo-add-row todo-add-row-ext">
             <input type="text" id="todo-input" placeholder="Add a lasting to-do..." onkeydown="if(event.key==='Enter')addTodo()">
@@ -569,9 +650,10 @@
         <div class="calendar-layout">
             <div class="calendar-left" data-widget="calendar-left">
                 <div class="cal-nav">
-                    <button type="button" class="nav-btn" onclick="calChangeMonth(-1)">◀</button>
+                    <button type="button" class="nav-btn" onclick="calChangeMonth(-1)">‹</button>
                     <span id="cal-year-label" class="cal-year-label">September 2026</span>
-                    <button type="button" class="nav-btn" onclick="calChangeMonth(1)">▶</button>
+                    <button type="button" class="nav-btn" onclick="calChangeMonth(1)">›</button>
+                    <button type="button" class="cal-go-today" onclick="calGoToday()" title="Go to today">Today</button>
                 </div>
                 <div id="cal-year-grid" class="cal-month-single"></div>
             </div>
@@ -694,13 +776,6 @@
                 </div>
                 <hr class="sidebar-divider">
                 <div class="sidebar-group">
-                    <button type="button" class="preset-btn btn-create-scratch" style="width:100%" onclick="openWidgetCustomiser()">
-                        🧩 Customise UI Widgets
-                    </button>
-                    <p class="theme-hint">Drag elements on each scene · positions save with your account</p>
-                </div>
-                <hr class="sidebar-divider">
-                <div class="sidebar-group">
                     <label>✨ Cosmetics</label>
                     <div class="sidebar-group" style="margin-top:10px">
                     <h4 class="sidebar-label">🕐 Clock theme</h4>
@@ -711,33 +786,6 @@
             </div>
             <div class="modal-footer">
                 <button onclick="closeAppCustomiser()" class="btn-cancel">Close</button>
-            </div>
-        </div>
-    </div>
-
-    
-    
-    <div id="widget-customiser-panel" class="modal-overlay hidden">
-        <div class="modal-box progress-box widget-customiser-box">
-            <div class="modal-header">
-                <h3>🧩 Customise UI</h3>
-                <button type="button" onclick="closeWidgetCustomiser()" class="close-btn">&#10005;</button>
-            </div>
-            <div class="modal-body">
-                <p class="theme-hint" style="margin-top:0">Pick a scene, then drag highlighted widgets. Positions save automatically.</p>
-                <div class="widget-scene-tabs" id="widget-scene-tabs">
-                    <button type="button" class="widget-scene-tab active" data-scene="main" onclick="setWidgetScene('main')">Main page</button>
-                </div>
-                <ul class="widget-list-hint" id="widget-list-hint"></ul>
-                <div class="widget-customiser-actions">
-                    <button type="button" class="btn-info" onclick="startWidgetDragMode()">Start dragging</button>
-                    <button type="button" class="btn-danger btn-sm" onclick="resetWidgetLayout()">Reset this scene</button>
-                    <button type="button" class="btn-danger btn-sm" onclick="resetAllWidgetLayouts()">Reset all layouts</button>
-                </div>
-                <p class="theme-hint" id="widget-drag-status">Drag mode off</p>
-            </div>
-            <div class="modal-footer">
-                <button type="button" onclick="closeWidgetCustomiser()" class="btn-cancel">Close</button>
             </div>
         </div>
     </div>
@@ -784,8 +832,8 @@
 
     <div id="momento-version-watermark" class="momento-version-watermark" aria-hidden="true">v…</div>
 
-    <script src="./src/script.js"></script>
-    <script src="./src/ai-chatbot.js"></script>
+    <script src="./src/script.js?v=10.0.0"></script>
+    <script src="./src/ai-chatbot.js?v=10.0.0"></script>
 
     <div id="tutorial-overlay" class="onboard-overlay hidden" aria-hidden="true">
         <div class="onboard-panel onboard-panel--tutorial">
@@ -894,6 +942,17 @@
                 <option value="offline-first">Offline-first (local parse when possible)</option>
             </select>
             <p class="app-settings-hint">Online-first never uses the local schedule parser while you have a connection.</p>
+
+            <label class="app-settings-check" title="This option allows the AI to remember what you had asked it in previous texts and answer according to it.">
+                <input type="checkbox" id="set-allow-ai-context" data-settings-field />
+                Allow the AI to remember this chat
+                <span class="app-settings-help" role="button" tabindex="0"
+                      aria-label="What does allowing the AI to remember this chat mean?"
+                      data-help="This option allows the AI to remember what you had asked it in previous texts and answer according to it. The memory is sent with the system prompt on every message, so the assistant can refer back to earlier requests. It lives only in this tab and is wiped automatically when you close the app (or the browser tab).">?</span>
+            </label>
+            <div class="app-settings-row">
+                <span class="app-settings-hint" id="ai-context-status">Memory is off.</span>
+            </div>
 
             <label class="app-settings-check">
                 <input type="checkbox" id="set-run-background" data-settings-field />

@@ -82,6 +82,7 @@ const DEFAULT_DEVICE_CONFIG = {
   tutorialCompleted: false,
   tutorialStep: 0,
   showedCL6_2: false,
+  showedCL10_0: false,
   changelogVersionShown: null
 };
 
@@ -174,6 +175,47 @@ function saveProfiles(db) {
   } catch (e) {}
   db.sessionTokens = Object.fromEntries(tokensMemory);
   fs.writeFileSync(PROFILE_FILE, JSON.stringify(db, null, 2), "utf8");
+}
+
+/* Does this app-data payload hold anything the user would miss if it were
+   replaced by an empty one? Mirrors the client-side isMeaningfulAppData(). */
+function hasUserData(d) {
+  if (!d || typeof d !== "object") return false;
+  const countBlocks = (schedules) => {
+    if (!schedules || typeof schedules !== "object") return 0;
+    return Object.keys(schedules).reduce((n, day) => {
+      const arr = schedules[day];
+      if (!Array.isArray(arr)) return n;
+      return n + arr.filter((b) => b && !b.isSleep).length;
+    }, 0);
+  };
+  if (Number(d.xp) > 0) return true;
+  if (Number(d.streak) > 0) return true;
+  if (Number(d.totalTasksCompleted) > 0) return true;
+  if (Number(d.crateKeys) > 0) return true;
+  if (Array.isArray(d.todos) && d.todos.length > 0) return true;
+  if (countBlocks(d.schedules) > 0) return true;
+  if (Array.isArray(d.rewardsUnlocked) && d.rewardsUnlocked.length > 0) return true;
+  if (Array.isArray(d.calendarEvents) && d.calendarEvents.length > 0) return true;
+  if (Array.isArray(d.crateHistory) && d.crateHistory.length > 0) return true;
+  if (Array.isArray(d.boosterInventory) && d.boosterInventory.length > 0) return true;
+  if (Array.isArray(d.crateUnlocks) && d.crateUnlocks.length > 0) return true;
+  if (Array.isArray(d.dismissedMissedEvents) && d.dismissedMissedEvents.length > 0) return true;
+  if (d.notes && typeof d.notes === "object" && Object.values(d.notes).some((v) => String(v || "").trim())) return true;
+  if (d.presets && typeof d.presets === "object" && Object.keys(d.presets).length > 0) return true;
+  if (d.focusLog && typeof d.focusLog === "object" && Object.values(d.focusLog).some((v) => Number(v) > 0)) return true;
+  if (d.quests && typeof d.quests === "object" &&
+      ((Array.isArray(d.quests.daily) && d.quests.daily.length > 0) ||
+       (Array.isArray(d.quests.weekly) && d.quests.weekly.length > 0))) return true;
+  if (d.questStats && typeof d.questStats === "object" && Object.keys(d.questStats).length > 0) return true;
+  if (d.widgetLayout && typeof d.widgetLayout === "object" && Object.keys(d.widgetLayout).length > 0) return true;
+  if (d.dayClaims && typeof d.dayClaims === "object" && Object.keys(d.dayClaims).length > 0) return true;
+  if (d.activeBooster) return true;
+  if (String(d.customRankTitle || "").trim()) return true;
+  if (String(d.profileFlair || "").trim()) return true;
+  if (d.themeAliases && typeof d.themeAliases === "object" && Object.keys(d.themeAliases).length > 0) return true;
+  if (d.lastCompletedDate) return true;
+  return false;
 }
 
 function hashPass(password, salt) {
@@ -310,11 +352,11 @@ if (AI_API_KEY) {
   if (process.env.AI_MODEL || process.env.OPENROUTER_MODEL) {
     const envModel = process.env.AI_MODEL || process.env.OPENROUTER_MODEL;
     if (DEAD_AI_MODELS.has(String(envModel).trim())) {
-      console.warn("[Momento AI] env model " + envModel + " is retired — using " + AI_MODEL + " instead");
+      console.warn("[Momento AI] env model " + envModel + " is retired, using " + AI_MODEL + " instead");
     }
   }
 } else {
-  console.log("[Momento AI] not configured — set AI_API_KEY or OPENROUTER_API_KEY");
+  console.log("[Momento AI] not configured, set AI_API_KEY or OPENROUTER_API_KEY");
 }
 const _aiHits = new Map(); 
 
@@ -700,7 +742,17 @@ function createHandler() {
           return sendJson(res, 200, { data: user.data || null });
         }
         const body = await readBody(req);
-        user.data = body.data || null;
+        const incoming = body.data || null;
+
+        /* Guard: a payload with no user data must never replace a payload
+           that has some. This is the server-side half of the "my data
+           randomly reset" fix. */
+        if (hasUserData(user.data) && !hasUserData(incoming)) {
+          console.warn("[Momento] ignored empty data upload for", username, "- kept existing data");
+          return sendJson(res, 200, { ok: true, ignored: "empty-payload" });
+        }
+
+        user.data = incoming;
         user.updated = Date.now();
         saveProfiles(db);
         return sendJson(res, 200, { ok: true });
@@ -790,7 +842,12 @@ function createHandler() {
             if (err2) {
               sendJson(res, 404, { error: "Page not found" });
             } else {
-              res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+              res.writeHead(200, {
+                "Content-Type": "text/html; charset=utf-8",
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+                "Expires": "0"
+              });
               res.end(indexContent);
             }
           });
@@ -807,10 +864,20 @@ function createHandler() {
           ".jpg": "image/jpeg",
           ".svg": "image/svg+xml",
           ".ico": "image/x-icon",
+          ".woff2": "font/woff2",
+          ".woff": "font/woff",
+          ".ttf": "font/ttf",
         };
         const contentType = mimeTypes[ext] || "application/octet-stream";
 
-        res.writeHead(200, { "Content-Type": contentType });
+        // Never cache during local development, otherwise the browser keeps
+        // serving an old script.js / style.css after an update.
+        res.writeHead(200, {
+          "Content-Type": contentType,
+          "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+          "Pragma": "no-cache",
+          "Expires": "0"
+        });
         res.end(content);
       });
       return;

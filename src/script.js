@@ -255,6 +255,7 @@ function getDefaultAppData() {
         schedules: {},
         notes: {},
         presets: {},
+        builtInPresetsRemoved: true,
         currentDay: getTodayIndex(),
         appliedRoutine: "Custom",
         lastResetWeek: getWeekIdentifier(),
@@ -267,6 +268,12 @@ function getDefaultAppData() {
         todos: [],
         calendarEvents: [],
         dismissedMissedEvents: [],
+        focusLog: {},
+        questStats: {},
+        todoSlotBonus: 0,
+        customRankTitle: "",
+        profileFlair: "",
+        themeAliases: {},
         rewardsUnlocked: [],
         preferredChime: "default",
         sfxEnabled: true,
@@ -1550,14 +1557,38 @@ function countScheduleBlocks(schedules) {
     return n;
 }
 
+/* "Meaningful" means: this payload holds user data worth keeping.
+   Every persisted field has to count, otherwise a payload that only contains
+   (say) calendar events or focus history looks "empty" and gets thrown away —
+   which is what made the app look like it randomly reset itself. */
 function isMeaningfulAppData(obj) {
     if (!obj || typeof obj !== "object") return false;
     if (Number(obj.xp) > 0) return true;
     if (Number(obj.streak) > 0) return true;
+    if (Number(obj.totalTasksCompleted) > 0) return true;
+    if (Number(obj.crateKeys) > 0) return true;
     if (Array.isArray(obj.todos) && obj.todos.length > 0) return true;
     if (countScheduleBlocks(obj.schedules) > 0) return true;
-    if (Number(obj.crateKeys) > 0) return true;
     if (Array.isArray(obj.rewardsUnlocked) && obj.rewardsUnlocked.length > 0) return true;
+    if (Array.isArray(obj.calendarEvents) && obj.calendarEvents.length > 0) return true;
+    if (Array.isArray(obj.crateHistory) && obj.crateHistory.length > 0) return true;
+    if (Array.isArray(obj.boosterInventory) && obj.boosterInventory.length > 0) return true;
+    if (Array.isArray(obj.crateUnlocks) && obj.crateUnlocks.length > 0) return true;
+    if (Array.isArray(obj.dismissedMissedEvents) && obj.dismissedMissedEvents.length > 0) return true;
+    if (obj.notes && typeof obj.notes === "object" && Object.values(obj.notes).some(v => String(v || "").trim())) return true;
+    if (obj.presets && typeof obj.presets === "object" && Object.keys(obj.presets).length > 0) return true;
+    if (obj.focusLog && typeof obj.focusLog === "object" && Object.values(obj.focusLog).some(v => Number(v) > 0)) return true;
+    if (obj.quests && typeof obj.quests === "object" &&
+        ((Array.isArray(obj.quests.daily) && obj.quests.daily.length > 0) ||
+         (Array.isArray(obj.quests.weekly) && obj.quests.weekly.length > 0))) return true;
+    if (obj.questStats && typeof obj.questStats === "object" && Object.keys(obj.questStats).length > 0) return true;
+    if (obj.widgetLayout && typeof obj.widgetLayout === "object" && Object.keys(obj.widgetLayout).length > 0) return true;
+    if (obj.dayClaims && typeof obj.dayClaims === "object" && Object.keys(obj.dayClaims).length > 0) return true;
+    if (obj.activeBooster) return true;
+    if (String(obj.customRankTitle || "").trim()) return true;
+    if (String(obj.profileFlair || "").trim()) return true;
+    if (obj.themeAliases && typeof obj.themeAliases === "object" && Object.keys(obj.themeAliases).length > 0) return true;
+    if (obj.lastCompletedDate) return true;
     return false;
 }
 
@@ -1575,6 +1606,124 @@ function readLocalUserPayload(username) {
     }
 }
 
+/* ------------------------------------------------------------------
+   Merge two app-data payloads without losing anything.
+   The browser copy and the server/file copy can drift apart (a save that
+   was interrupted, a second device, an offline session). Whichever side
+   holds the real data for a field wins; empty never overwrites filled.
+   ------------------------------------------------------------------ */
+function mergeAppData(local, remote) {
+    const out = Object.assign({}, local || {}, remote || {});
+    const L = local || {};
+    const R = remote || {};
+
+    const num = (a, b) => {
+        const av = Number(a) || 0, bv = Number(b) || 0;
+        return Math.max(av, bv);
+    };
+    const arr = (a, b) => {
+        const av = Array.isArray(a) ? a : [];
+        const bv = Array.isArray(b) ? b : [];
+        if (!av.length) return bv;
+        if (!bv.length) return av;
+        // Union by id when possible so an item added on one side survives.
+        const seen = new Set();
+        const merged = [];
+        av.concat(bv).forEach(item => {
+            const key = (item && item.id != null) ? "id:" + item.id : null;
+            if (key && seen.has(key)) return;
+            if (key) seen.add(key);
+            merged.push(item);
+        });
+        return merged;
+    };
+    /* Schedule blocks and preset entries have NO id, so the id-union above
+       cannot dedupe them: it simply appends the second copy and the day
+       repeats itself ("my preset is duplicated, then it starts over again").
+       These lists are "one whole list wins", never a union. Identical blocks
+       inside the winning copy are collapsed as well, so data that was already
+       corrupted on disk is cleaned up on the next load. */
+    const blockList = (a, b) => {
+        const av = Array.isArray(a) ? a : [];
+        const bv = Array.isArray(b) ? b : [];
+        const chosen = av.length ? av : bv;          // the live browser copy wins
+        const seen = new Set();
+        const out = [];
+        chosen.forEach(item => {
+            if (!item) return;
+            const hasSig = item.start != null || item.end != null || item.task != null || item.activity != null;
+            const key = hasSig
+                ? "b:" + (item.start || "") + "|" + (item.end || "") + "|" + (item.task || item.activity || "")
+                : null;
+            if (key) {
+                if (seen.has(key)) return;
+                seen.add(key);
+            }
+            out.push(item);
+        });
+        return out;
+    };
+    const obj = (a, b, listMerge) => {
+        const merge = listMerge || arr;
+        const av = (a && typeof a === "object") ? a : {};
+        const bv = (b && typeof b === "object") ? b : {};
+        const outObj = Object.assign({}, bv, av);
+        Object.keys(bv).forEach(k => {
+            const av2 = av[k], bv2 = bv[k];
+            if (Array.isArray(bv2)) { outObj[k] = merge(av2, bv2); return; }
+            if (av2 == null) outObj[k] = bv2;
+            else if (bv2 && typeof bv2 === "object") outObj[k] = obj(av2, bv2, listMerge);
+            else if (av2 === "" || av2 == null) outObj[k] = bv2;
+            else if (bv2 !== "" && bv2 != null && av2 === undefined) outObj[k] = bv2;
+        });
+        return outObj;
+    };
+    /* Lists of plain strings (hidden built-in preset names) must not double up
+       either - the id-union cannot dedupe them. */
+    const strList = (a, b) => {
+        const av = Array.isArray(a) ? a : [];
+        const bv = Array.isArray(b) ? b : [];
+        const out = [];
+        av.concat(bv).forEach(v => { if (out.indexOf(v) === -1) out.push(v); });
+        return out;
+    };
+
+    out.xp = num(L.xp, R.xp);
+    out.streak = num(L.streak, R.streak);
+    out.totalTasksCompleted = num(L.totalTasksCompleted, R.totalTasksCompleted);
+    out.crateKeys = num(L.crateKeys, R.crateKeys);
+    out.cratesOpened = num(L.cratesOpened, R.cratesOpened);
+    out.todoSlotBonus = num(L.todoSlotBonus, R.todoSlotBonus);
+    out.schedules = obj(L.schedules, R.schedules, blockList);
+    out.notes = obj(L.notes, R.notes);
+    out.presets = obj(L.presets, R.presets, blockList);
+    out.todos = arr(L.todos, R.todos);
+    out.calendarEvents = arr(L.calendarEvents, R.calendarEvents);
+    out.dismissedMissedEvents = arr(L.dismissedMissedEvents, R.dismissedMissedEvents);
+    out.crateHistory = arr(L.crateHistory, R.crateHistory);
+    out.boosterInventory = arr(L.boosterInventory, R.boosterInventory);
+    out.crateUnlocks = arr(L.crateUnlocks, R.crateUnlocks);
+    out.rewardsUnlocked = arr(L.rewardsUnlocked, R.rewardsUnlocked);
+    out.focusLog = obj(L.focusLog, R.focusLog);
+    out.questStats = obj(L.questStats, R.questStats);
+    out.dayClaims = obj(L.dayClaims, R.dayClaims);
+    out.widgetLayout = obj(L.widgetLayout, R.widgetLayout);
+    out.themeAliases = obj(L.themeAliases, R.themeAliases);
+    out.quests = obj(L.quests, R.quests);
+    out.personalization = obj(L.personalization, R.personalization);
+    out.activeCosmetics = arr(L.activeCosmetics, R.activeCosmetics);
+    out.hiddenBuiltInPresets = strList(L.hiddenBuiltInPresets, R.hiddenBuiltInPresets);
+    /* The live browser copy decides whether the built-in presets exist. */
+    if (L.builtInPresetsRemoved !== undefined) out.builtInPresetsRemoved = !!L.builtInPresetsRemoved;
+    else if (R.builtInPresetsRemoved !== undefined) out.builtInPresetsRemoved = !!R.builtInPresetsRemoved;
+    if (!out.activeBooster && R.activeBooster) out.activeBooster = R.activeBooster;
+    if (!L.customRankTitle && R.customRankTitle) out.customRankTitle = R.customRankTitle;
+    if (!L.profileFlair && R.profileFlair) out.profileFlair = R.profileFlair;
+    if (!L.lastCompletedDate && R.lastCompletedDate) out.lastCompletedDate = R.lastCompletedDate;
+    if (!L.lastResetWeek && R.lastResetWeek) out.lastResetWeek = R.lastResetWeek;
+    return out;
+}
+
 function applyProfileData(parsed) {
     if (!parsed || typeof parsed !== "object") return;
     try {
@@ -1583,8 +1732,14 @@ function applyProfileData(parsed) {
             return;
         }
     } catch (e) {}
+    /* Merge instead of replace: the browser copy and the server/file copy can
+       hold different pieces of the user's data. Replacing one with the other
+       is what made saved work disappear. */
+    const merged = (typeof mergeAppData === "function")
+        ? mergeAppData(typeof data !== "undefined" ? data : {}, parsed)
+        : parsed;
     if (typeof applyAppDataObject === "function") {
-        applyAppDataObject(parsed);
+        applyAppDataObject(merged);
     } else {
         data.schedules = parsed.schedules || {};
         data.notes = parsed.notes || {};
@@ -1621,10 +1776,12 @@ function applyProfileData(parsed) {
         data.hiddenBuiltInPresets = Array.isArray(parsed.hiddenBuiltInPresets)
             ? parsed.hiddenBuiltInPresets
             : [];
+        /* Built-in presets are removed unless the user restores them. */
+        data.builtInPresetsRemoved = parsed.builtInPresetsRemoved !== undefined
+            ? !!parsed.builtInPresetsRemoved
+            : true;
     }
-    Object.entries(BUILT_IN_PRESETS).forEach(([name, preset]) => {
-        if (!data.presets[name]) data.presets[name] = convertPreset(preset);
-    });
+    syncBuiltInPresets();
     ensureDays();
     saveData();
 }
@@ -1662,6 +1819,18 @@ function finishAuth() {
         checkAutoWeeklyReset();
         ensureDays();
         applySavedTheme();
+        /* Ensure every app screen starts closed (one visibility contract:
+           closed = .hidden, open = .show without .hidden). */
+        ["crates-page", "boosters-page", "calendar-page", "timeline-page", "music-page",
+         "todo-drawer", "app-settings-panel", "quests-panel"].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.classList.remove("show");
+                el.classList.add("hidden");
+                el.setAttribute("aria-hidden", "true");
+            }
+        });
+        syncAppScreenBackdrop();
         buildDayTabs();
         populatePresetMenus();
         renderPresetsManager();
@@ -1676,6 +1845,16 @@ function finishAuth() {
     } catch (e) {
         console.error(e);
     }
+
+    // Show the version changelog after signing in if it wasn't shown on the
+    // sign-in screen (e.g. fresh v10 install, or version bumped while signed out).
+    try {
+        const cfg = _deviceConfig || DEFAULT_DEVICE_CONFIG;
+        const needCl = String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION);
+        if (needCl && typeof currentUser !== "undefined" && currentUser) {
+            openChangelog();
+        }
+    } catch (e) {}
 }
 
 function logout() {
@@ -1765,15 +1944,20 @@ function openProfileMenu() {
 async function bootstrapAuth() {
     initAuthUI();
 
-    
     const localSession = typeof getSession === "function" ? getSession() : null;
-    if (localSession && localSession.username && localSession.cloud === false) {
+    const hasLocalAccount = !!(localSession && localSession.username && localSession.cloud === false);
+
+    if (hasLocalAccount) {
         currentUser = localSession.username;
+        /* Restore the account's browser copy before anything else. If this is
+           skipped the app boots empty and the first save wipes the stored
+           data — the classic "random reset". */
+        try { loadData(); } catch (e) { console.warn("[Bootstrap] local load failed", e); }
         try {
             
             if (localSession.token) {
                 try {
-                    const base = (localStorage.getItem("MOMENTO_MUSIC_API") || "http://127.0.0.1:8787").replace(/\/$/, "");
+                    const base = (localStorage.getItem("MOMENTO_MUSIC_API") || sameOriginApiBase() || "http://127.0.0.1:8787").replace(/\/$/, "");
                     const res = await fetch(base + "/api/auth/data", {
                         method: "GET",
                         headers: { Authorization: "Bearer " + localSession.token },
@@ -1782,6 +1966,10 @@ async function bootstrapAuth() {
                     if (res.ok) {
                         const body = await res.json().catch(() => null);
                         if (body && body.data) {
+                            _serverHasData = isMeaningfulAppData(body.data);
+                            /* Pull the browser copy first so the merge keeps
+                               anything the server copy is missing. */
+                            loadData();
                             applyProfileData(body.data);
                             finishAuth();
                             showWelcomeBack();
@@ -1849,6 +2037,8 @@ async function bootstrapAuth() {
                     showAuthScreen();
                     return false;
                 } else if (profileData) {
+                    _serverHasData = isMeaningfulAppData(profileData.app_data);
+                    loadData();
                     applyProfileData(profileData.app_data);
                 }
                 finishAuth();
@@ -1860,6 +2050,10 @@ async function bootstrapAuth() {
     }
 
     if (tryOfflineCloudProfile()) return true;
+
+    /* No account at all: still restore whatever this browser has, so a guest
+       session keeps its schedule/todos instead of booting empty. */
+    try { loadData(); } catch (e) { console.warn("[Bootstrap] guest load failed", e); }
     showAuthScreen();
     return false;
 }
@@ -1952,6 +2146,12 @@ let data = {
     totalTasksCompleted: 0,
     todos: [],
     calendarEvents: [],
+    focusLog: {},
+    questStats: {},
+    todoSlotBonus: 0,
+    customRankTitle: "",
+    profileFlair: "",
+    themeAliases: {},
     rewardsUnlocked: [],
     preferredChime: "default",
     sfxEnabled: true,
@@ -1967,17 +2167,15 @@ let scratchPresetData = {};
 let activeBuilderDay = "Monday";
 
 document.addEventListener("DOMContentLoaded", async () => {
+    /* AI conversation memory must not survive a restart: wipe it the moment
+       this tab / Electron window (re)loads, so the assistant always starts
+       with a blank slate. sessionStorage usually does this on its own, but
+       clearing it here makes the behaviour explicit and guaranteed. */
+    try { sessionStorage.removeItem(AI_CONTEXT_KEY); } catch (e) {}
+    updateAiContextUi();
+
     const sidebar = document.getElementById("preset-sidebar");
     const arrow = document.getElementById("sidebar-arrow");
-    if (sidebar && arrow) {
-        sidebar.addEventListener("mouseenter", () => {
-            arrow.textContent = "▶";
-        });
-        sidebar.addEventListener("mouseleave", () => {
-            arrow.textContent = "◀";
-        });
-    }
-
     setInterval(() => {
         if (document.body.classList.contains("auth-locked")) return;
         updateClock();
@@ -1987,6 +2185,11 @@ document.addEventListener("DOMContentLoaded", async () => {
 
     document.getElementById("music-quick-open")?.addEventListener("click", openMusicPage);
     document.getElementById("np-music-open")?.addEventListener("click", openMusicPage);
+
+    /* The preset manager and its dropdowns must be populated even before the
+       auth flow finishes, otherwise the sidebar shows an empty preset list. */
+    try { populatePresetMenus(); } catch (e) {}
+    try { renderPresetsManager(); } catch (e) {}
 
     await bootstrapAuth();
 });
@@ -2208,12 +2411,25 @@ function checkAutoWeeklyReset() {
     const cleared = uncheckAllBlocksForNewWeek();
     data.lastResetWeek = currentWeek;
     saveData();
+    if (data.recurringRoutine && data.presets && data.presets[data.recurringRoutine]) {
+        const name = data.recurringRoutine;
+        DAYS.forEach(function (d) { writePresetToDay(d, name, "whole", false); });
+        saveData();
+        renderCurrentDay();
+    }
     if (cleared > 0) {
         setTimeout(() => {
             if (typeof showToast === "function") {
                 showToast("🗓️ New week — " + cleared + " completed block(s) reset. XP kept.", "info");
             }
         }, 1000);
+    }
+    if (data.recurringRoutine && data.presets && data.presets[data.recurringRoutine]) {
+        setTimeout(() => {
+            if (typeof showToast === "function") {
+                showToast("🔁 Recurring routine \"" + data.recurringRoutine + "\" applied to this week.", "info");
+            }
+        }, 1200);
     }
 }
 
@@ -2245,6 +2461,12 @@ function applyAppDataObject(parsed) {
     data.lastCompletedDate = parsed.lastCompletedDate || null;
     data.totalTasksCompleted = parsed.totalTasksCompleted || 0;
     data.todos = Array.isArray(parsed.todos) ? parsed.todos : [];
+        data.focusLog = (parsed.focusLog && typeof parsed.focusLog === "object") ? parsed.focusLog : {};
+        data.questStats = (parsed.questStats && typeof parsed.questStats === "object") ? parsed.questStats : {};
+        data.todoSlotBonus = Number(parsed.todoSlotBonus) || 0;
+        data.customRankTitle = parsed.customRankTitle || "";
+        data.profileFlair = parsed.profileFlair || "";
+        data.themeAliases = (parsed.themeAliases && typeof parsed.themeAliases === "object") ? parsed.themeAliases : {};
         data.calendarEvents = Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents : [];
         data.dismissedMissedEvents = Array.isArray(parsed.dismissedMissedEvents) ? parsed.dismissedMissedEvents : (data.dismissedMissedEvents || []);
         if (parsed.sfxEnabled !== undefined) data.sfxEnabled = !!parsed.sfxEnabled;
@@ -2318,7 +2540,10 @@ function loadData() {
             const profileKey = profileStorageKey(currentUser);
             let saved = localStorage.getItem(key) || localStorage.getItem(profileKey);
             if (saved) {
-                applyAppDataObject(JSON.parse(saved));
+                const parsed = JSON.parse(saved);
+                /* Merge with whatever is already in memory so a partial
+                   browser copy cannot wipe the richer in-memory state. */
+                applyAppDataObject(typeof mergeAppData === "function" ? mergeAppData(data, parsed) : parsed);
                 loadedOk = true;
             } else {
                 if (!isMeaningfulAppData(data)) resetToDefaultAppData();
@@ -2327,7 +2552,8 @@ function loadData() {
         } else {
             const saved = localStorage.getItem(STORAGE_KEY);
             if (saved) {
-                applyAppDataObject(JSON.parse(saved));
+                const parsed = JSON.parse(saved);
+                applyAppDataObject(typeof mergeAppData === "function" ? mergeAppData(data, parsed) : parsed);
                 loadedOk = true;
             } else {
                 if (!isMeaningfulAppData(data)) resetToDefaultAppData();
@@ -2341,11 +2567,7 @@ function loadData() {
     }
     try { if (typeof syncRewardsToLevel === "function") syncRewardsToLevel(); } catch (e) {}
 
-    Object.entries(BUILT_IN_PRESETS).forEach(([name, preset]) => {
-        if (!data.presets[name]) {
-            data.presets[name] = convertPreset(preset);
-        }
-    });
+    syncBuiltInPresets();
 
     ensureDays();
     try {
@@ -2355,9 +2577,45 @@ function loadData() {
             if (typeof updateClock === "function") updateClock();
         }
     } catch (e) {}
-    if (loadedOk || !isMeaningfulAppData(readLocalUserPayload(currentUser))) {
+    /* Persist only what we actually loaded. Writing defaults back over a
+       missing/partial copy is what made data disappear on reload. */
+    if (loadedOk) {
         try { saveData(); } catch (e) {}
     }
+}
+
+/* ------------------------------------------------------------------
+   Save pipeline
+   ------------------------------------------------------------------
+   saveData() used to fire an async PUT on every call. Because several
+   calls can be in flight at once, an OLD payload could land on the
+   server AFTER a newer one — the app then loaded that stale copy and
+   looked like it had "randomly reset".
+
+   Now every remote write goes through one queue, so the last write
+   always wins, and an empty payload can never overwrite real data.
+   ------------------------------------------------------------------ */
+let _saveQueue = Promise.resolve();
+let _saveQueued = 0;
+let _serverHasData = false;
+
+function enqueueRemoteSave(task) {
+    _saveQueued++;
+    _saveQueue = _saveQueue.then(() => task()).catch((e) => {
+        console.warn("[saveData] queued save failed:", e && e.message ? e.message : e);
+    }).then(() => {
+        _saveQueued = Math.max(0, _saveQueued - 1);
+    });
+    return _saveQueue;
+}
+
+/* A payload that carries no user data must never replace a payload that
+   does — that is the classic "my data vanished" bug. */
+function shouldSkipRemoteSave(payloadObj) {
+    if (!_serverHasData) return false;
+    if (isMeaningfulAppData(payloadObj)) return false;
+    console.warn("[saveData] skipped remote save: payload had no user data");
+    return true;
 }
 
 async function saveData() {
@@ -2379,26 +2637,31 @@ async function saveData() {
         if (typeof isLocalProfile === "function" && isLocalProfile()) {
             const session = getSession();
             if (session && session.token) {
-                try {
-                    const base = (localStorage.getItem("MOMENTO_MUSIC_API") || "http://127.0.0.1:8787").replace(/\/$/, "");
-                    const res = await fetch(base + "/api/auth/data", {
-                        method: "PUT",
-                        headers: {
-                            "Content-Type": "application/json",
-                            "Authorization": "Bearer " + session.token,
-                        },
-                        body: JSON.stringify({ data: data }),
-                        signal: AbortSignal.timeout(4000),
-                    });
-                    if (!res.ok) {
-                        const errBody = await res.json().catch(() => ({}));
-                        console.warn("[saveData] local file sync failed:", res.status, errBody);
-                    } else {
-                        console.log("[saveData] Data saved to local users.json");
+                if (shouldSkipRemoteSave(data)) return;
+                const snapshot = JSON.parse(payload);
+                enqueueRemoteSave(async () => {
+                    try {
+                        const base = (localStorage.getItem("MOMENTO_MUSIC_API") || sameOriginApiBase() || "http://127.0.0.1:8787").replace(/\/$/, "");
+                        const res = await fetch(base + "/api/auth/data", {
+                            method: "PUT",
+                            headers: {
+                                "Content-Type": "application/json",
+                                "Authorization": "Bearer " + session.token,
+                            },
+                            body: JSON.stringify({ data: snapshot }),
+                            signal: AbortSignal.timeout(4000),
+                        });
+                        if (!res.ok) {
+                            const errBody = await res.json().catch(() => ({}));
+                            console.warn("[saveData] local file sync failed:", res.status, errBody);
+                        } else {
+                            _serverHasData = isMeaningfulAppData(snapshot);
+                            console.log("[saveData] Data saved to local users.json");
+                        }
+                    } catch (e) {
+                        console.warn("[saveData] local server unreachable, kept browser storage only:", e.message || e);
                     }
-                } catch (e) {
-                    console.warn("[saveData] local server unreachable, kept browser storage only:", e.message || e);
-                }
+                });
             }
             return;
         }
@@ -2406,24 +2669,29 @@ async function saveData() {
         
         if (currentUser && supabaseClient) {
             try { localStorage.setItem("momento_last_cloud_user", currentUser); } catch (e) {}
-            const { error: supabaseError } = await supabaseClient
-                .from("profiles")
-                .update({ app_data: data })
-                .eq("id", currentUser);
+            if (shouldSkipRemoteSave(data)) return;
+            const snapshot = JSON.parse(payload);
+            enqueueRemoteSave(async () => {
+                const { error: supabaseError } = await supabaseClient
+                    .from("profiles")
+                    .update({ app_data: snapshot })
+                    .eq("id", currentUser);
 
-            if (supabaseError) {
-                if (isNetworkErrorLike(supabaseError) || navigator.onLine === false) {
-                    
-                    window._cloudSyncPending = true;
-                    console.warn("[saveData] offline, cloud sync deferred");
+                if (supabaseError) {
+                    if (isNetworkErrorLike(supabaseError) || navigator.onLine === false) {
+                        
+                        window._cloudSyncPending = true;
+                        console.warn("[saveData] offline, cloud sync deferred");
+                        return;
+                    }
+                    console.error("[saveData] Supabase update error:", supabaseError.message);
+                    showToast("Failed to sync to cloud: " + supabaseError.message, "error");
                     return;
                 }
-                console.error("[saveData] Supabase update error:", supabaseError.message);
-                showToast("Failed to sync to cloud: " + supabaseError.message, "error");
-                return;
-            }
-            window._cloudSyncPending = false;
-            console.log("[saveData] Data synced to Supabase successfully.");
+                _serverHasData = isMeaningfulAppData(snapshot);
+                window._cloudSyncPending = false;
+                console.log("[saveData] Data synced to Supabase successfully.");
+            });
         }
     } catch (error) {
         if (isNetworkErrorLike(error) || navigator.onLine === false) {
@@ -2436,12 +2704,55 @@ async function saveData() {
     }
 }
 
+/* Collapse identical blocks inside a day (or a preset day). An earlier
+   version of the sync merge could append the very same day twice, which made
+   a preset look duplicated and the day "start over again". This repairs any
+   copy that was already corrupted on disk. */
+function dedupeBlockEntries(list) {
+    if (!Array.isArray(list)) return list;
+    const seen = new Set();
+    const out = [];
+    list.forEach(item => {
+        if (!item) return;
+        const key = "b:" + (item.start || "") + "|" + (item.end || "") + "|" +
+            (item.task || item.activity || "") + "|" + (item.completed ? 1 : 0) + "|" + (item.isSleep ? 1 : 0);
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(item);
+    });
+    return out;
+}
+
+function sanitiseScheduleData() {
+    let changed = false;
+    try {
+        DAYS.forEach(day => {
+            const list = data.schedules && data.schedules[day];
+            if (!Array.isArray(list)) return;
+            const clean = dedupeBlockEntries(list);
+            if (clean.length !== list.length) { data.schedules[day] = clean; changed = true; }
+        });
+        Object.keys(data.presets || {}).forEach(name => {
+            const preset = data.presets[name];
+            if (!preset || typeof preset !== "object") return;
+            DAYS.forEach(day => {
+                const list = preset[day];
+                if (!Array.isArray(list)) return;
+                const clean = dedupeBlockEntries(list);
+                if (clean.length !== list.length) { preset[day] = clean; changed = true; }
+            });
+        });
+    } catch (e) {}
+    return changed;
+}
+
 function ensureDays() {
     try { ensurePersonalizationShape(); } catch (e) {}
     DAYS.forEach(day => {
         if (!Array.isArray(data.schedules[day])) data.schedules[day] = [];
         if (typeof data.notes[day] !== "string") data.notes[day] = "";
     });
+    try { sanitiseScheduleData(); } catch (e) {}
 }
 
 const THEME_CATALOG = [
@@ -2571,10 +2882,125 @@ function setAccentColor(color, hover, alpha) {
     saveData();
 }
 
+/* ==========================================================================
+   THEME COLOUR ENGINE
+   The futuristic design system never hard-codes its palette. Every glow,
+   gradient, surface and accent is derived from the theme the user picked,
+   so switching themes re-colours the entire app automatically.
+   ========================================================================== */
+function normalizeThemeColor(color, fallback) {
+    let c = String(color == null ? "" : color).trim();
+    if (!c) return fallback || "#6c5ce7";
+    if (c.charAt(0) === "#") c = c.slice(1);
+    if (c.length === 3) c = c.split("").map(ch => ch + ch).join("");
+    if (!/^[0-9a-fA-F]{6}$/.test(c)) {
+        const nums = c.match(/[\d.]+/g);
+        if (nums && nums.length >= 3) {
+            c = [0, 1, 2]
+                .map(i => Math.max(0, Math.min(255, Math.round(Number(nums[i])))).toString(16).padStart(2, "0"))
+                .join("");
+        } else {
+            return fallback || "#6c5ce7";
+        }
+    }
+    return "#" + c.toLowerCase();
+}
+
+function themeColorToRgb(color) {
+    const hex = normalizeThemeColor(color);
+    return {
+        r: parseInt(hex.slice(1, 3), 16),
+        g: parseInt(hex.slice(3, 5), 16),
+        b: parseInt(hex.slice(5, 7), 16)
+    };
+}
+
+function themeRgbToHex(r, g, b) {
+    return "#" + [r, g, b]
+        .map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0"))
+        .join("");
+}
+
+function themeRgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    let h = 0, s = 0;
+    const l = (max + min) / 2;
+    const d = max - min;
+    if (d !== 0) {
+        s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+        else if (max === g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        h *= 60;
+    }
+    return { h: h, s: s, l: l };
+}
+
+function themeHslToRgb(h, s, l) {
+    h = (((h % 360) + 360) % 360) / 360;
+    if (s === 0) {
+        const v = Math.round(l * 255);
+        return { r: v, g: v, b: v };
+    }
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    const hue = (t) => {
+        if (t < 0) t += 1;
+        if (t > 1) t -= 1;
+        if (t < 1 / 6) return p + (q - p) * 6 * t;
+        if (t < 1 / 2) return q;
+        if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+        return p;
+    };
+    return {
+        r: Math.round(hue(h + 1 / 3) * 255),
+        g: Math.round(hue(h) * 255),
+        b: Math.round(hue(h - 1 / 3) * 255)
+    };
+}
+
+/* Rotate a theme colour around the colour wheel (used for the secondary
+   futuristic accents so every theme gets its own matching triad). */
+function rotateThemeColor(color, degrees) {
+    const rgb = themeColorToRgb(color);
+    const hsl = themeRgbToHsl(rgb.r, rgb.g, rgb.b);
+    const out = themeHslToRgb(hsl.h + degrees, hsl.s, hsl.l);
+    return themeRgbToHex(out.r, out.g, out.b);
+}
+
+function mixThemeColors(colorA, colorB, amount) {
+    const a = themeColorToRgb(colorA);
+    const b = themeColorToRgb(colorB);
+    const t = Math.max(0, Math.min(1, Number(amount) || 0));
+    return themeRgbToHex(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t);
+}
+
+function themeColorRgbString(color) {
+    const rgb = themeColorToRgb(color);
+    return rgb.r + ", " + rgb.g + ", " + rgb.b;
+}
+
+/* Readable text colour for a given accent (light accents need dark text). */
+function themeContrastColor(color) {
+    const rgb = themeColorToRgb(color);
+    const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
+    return lum > 0.62 ? "#140f1c" : "#ffffff";
+}
+
 function applySavedTheme() {
-    const id = data.themeId || "purple";
-    let theme = THEME_CATALOG.find(t => t.id === id);
-    if (!theme || !isThemeUnlocked(theme)) {
+    let theme = data.themeId ? THEME_CATALOG.find(t => t.id === data.themeId) : null;
+    if (!theme && data.theme && data.theme.color) {
+        // A custom accent colour is honoured instead of silently falling back to purple.
+        theme = {
+            id: "custom", name: "Custom",
+            color: data.theme.color, hover: data.theme.hover || data.theme.color,
+            alpha: data.theme.alpha || "rgba(108,92,231,0.25)",
+            bg: THEME_CATALOG[0].bg, card: THEME_CATALOG[0].card, border: THEME_CATALOG[0].border,
+            text: THEME_CATALOG[0].text, muted: THEME_CATALOG[0].muted
+        };
+    }
+    if (!theme || (theme.id !== "custom" && !isThemeUnlocked(theme))) {
         theme = THEME_CATALOG[0]; 
         data.themeId = "purple";
     }
@@ -2582,7 +3008,7 @@ function applySavedTheme() {
     root.style.setProperty("--accent-color", theme.color);
     root.style.setProperty("--accent-hover", theme.hover);
     root.style.setProperty("--accent-light", theme.alpha);
-    root.style.setProperty("--accent-on", theme.onAccent || "#ffffff");
+    root.style.setProperty("--accent-on", theme.onAccent || themeContrastColor(theme.color));
     root.style.setProperty("--bg-color", theme.bg);
     root.style.setProperty("--card-bg", theme.card);
     root.style.setProperty("--border-color", theme.border);
@@ -2593,6 +3019,46 @@ function applySavedTheme() {
     root.style.setProperty("--input-bg", theme.bg.includes("gradient") ? theme.card : theme.bg);
     root.style.setProperty("--title-color", theme.text);
     root.style.setProperty("--heading-color", theme.color);
+
+    /* ---- Theme-driven futuristic palette --------------------------------
+       Every futuristic surface/glow below is derived from the active theme,
+       so the neon look always matches the colours the user picked.        */
+    const fxPrimary = normalizeThemeColor(theme.color);
+    const fxSecondary = normalizeThemeColor(theme.hover || theme.color, fxPrimary);
+    const fxTertiary = rotateThemeColor(fxPrimary, 62);
+    const fxQuaternary = rotateThemeColor(fxPrimary, -62);
+    root.style.setProperty("--fx-primary", fxPrimary);
+    root.style.setProperty("--fx-secondary", fxSecondary);
+    root.style.setProperty("--fx-tertiary", fxTertiary);
+    root.style.setProperty("--fx-quaternary", fxQuaternary);
+    root.style.setProperty("--fx-primary-rgb", themeColorRgbString(fxPrimary));
+    root.style.setProperty("--fx-secondary-rgb", themeColorRgbString(fxSecondary));
+    root.style.setProperty("--fx-tertiary-rgb", themeColorRgbString(fxTertiary));
+    root.style.setProperty("--fx-quaternary-rgb", themeColorRgbString(fxQuaternary));
+    root.style.setProperty("--fx-highlight", mixThemeColors(fxPrimary, theme.text || "#ffffff", 0.45));
+    root.style.setProperty("--fx-accent-soft", "rgba(" + themeColorRgbString(fxPrimary) + ", 0.12)");
+    root.style.setProperty("--fx-accent-line", "rgba(" + themeColorRgbString(fxPrimary) + ", 0.42)");
+    root.style.setProperty("--fx-glow-soft", "rgba(" + themeColorRgbString(fxPrimary) + ", 0.18)");
+    root.style.setProperty("--fx-glow", "rgba(" + themeColorRgbString(fxPrimary) + ", 0.35)");
+    root.style.setProperty("--fx-glow-strong", "rgba(" + themeColorRgbString(fxPrimary) + ", 0.6)");
+    /* Quest families each take a different slice of the active theme. */
+    root.style.setProperty("--quest-color-blocks", fxPrimary);
+    root.style.setProperty("--quest-color-focus", fxTertiary);
+    root.style.setProperty("--quest-color-todos", fxQuaternary);
+    root.style.setProperty("--quest-color-any_block", mixThemeColors(fxPrimary, fxSecondary, 0.45));
+
+    /* Alias + semantic tokens used by the futuristic stylesheet.
+       These were referenced by the CSS but never defined, so several elements
+       (timer numerals, secondary buttons, track rows, the date picker icon)
+       were rendering with fallback colours instead of theme colours. */
+    const fxRgb = themeColorToRgb(fxPrimary);
+    const fxHsl = themeRgbToHsl(fxRgb.r, fxRgb.g, fxRgb.b);
+    root.style.setProperty("--fx-cyan", fxTertiary);
+    root.style.setProperty("--fx-purple", fxPrimary);
+    root.style.setProperty("--fx-hue", fxHsl.h + "deg");
+    root.style.setProperty("--fx-success", mixThemeColors(fxTertiary, "#34d399", 0.62));
+    root.style.setProperty("--fx-warn", mixThemeColors(fxQuaternary, "#fbbf24", 0.62));
+    root.style.setProperty("--fx-danger", mixThemeColors(fxSecondary, "#f87171", 0.62));
 
     document.body.style.background = theme.bg;
     document.body.style.color = theme.text;
@@ -2621,12 +3087,8 @@ function applySavedTheme() {
         tlPage.style.color = theme.text;
     }
 
-    const todoDrawer = document.getElementById("todo-drawer");
-    if (todoDrawer) {
-        todoDrawer.style.background = theme.card;
-        todoDrawer.style.color = theme.text;
-        todoDrawer.style.borderColor = theme.border;
-    }
+    /* todo-drawer is now a centered modal with its own theme-driven CSS —
+       skip inline overrides so the glass/aurora styling takes effect. */
 
     document.querySelectorAll(".modal-box, .modal-overlay .modal-box").forEach(el => {
         el.style.background = theme.card;
@@ -2634,21 +3096,8 @@ function applySavedTheme() {
         el.style.color = theme.text;
     });
 
-    const chatWin = document.getElementById("ai-chat-window");
-    if (chatWin) {
-        chatWin.style.background = theme.card;
-        chatWin.style.borderColor = theme.border;
-        chatWin.style.color = theme.text;
-    }
-    const chatHeader = document.querySelector(".chat-header");
-    if (chatHeader) {
-        chatHeader.style.background = theme.bg;
-        chatHeader.style.color = theme.text;
-    }
-    const chatInputArea = document.querySelector(".chat-input-area");
-    if (chatInputArea) {
-        chatInputArea.style.background = theme.bg;
-    }
+    /* ai-chat-window, chat-header, chat-input-area are now styled by CSS
+       with theme-driven --fx-* tokens — skip inline overrides. */
 }
 
 function renderThemeSwatches() {
@@ -2759,7 +3208,7 @@ function renderCurrentDay() {
     const notes = document.getElementById("daily-notes");
 
     if (label) label.textContent = day;
-    if (routine) routine.textContent = "Routine: " + (data.appliedRoutine || "Custom");
+    if (routine) routine.textContent = "Routine: " + (data.appliedRoutine || "Custom") + (data.recurringRoutine ? "  ·  repeats weekly" : "");
     if (date) date.textContent = "Date: " + getDateForDay(day);
     if (notes) notes.value = data.notes[day] || "";
 
@@ -2864,12 +3313,12 @@ function importPresets(event) {
             let added = 0;
             Object.keys(incoming).forEach(name => {
                 if (!name || typeof incoming[name] !== "object") return;
+                const clean = snapshotScheduleAsPreset(incoming[name]);
                 if (Object.prototype.hasOwnProperty.call(BUILT_IN_PRESETS, name)) {
-                   
-                    const alt = name + " (imported)";
-                    data.presets[alt] = incoming[name];
+                    const alt = uniquePresetName(name);
+                    data.presets[alt] = clean;
                 } else {
-                    data.presets[name] = incoming[name];
+                    data.presets[name] = clean;
                 }
                 added++;
             });
@@ -3030,10 +3479,12 @@ function createTaskRow(task, index) {
     deleteBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         const day = DAYS[data.currentDay];
-        
+        const dayTasksBefore = JSON.parse(JSON.stringify(data.schedules[day] || []));
+        const dataXpBefore = data.xp;
+        const removedIndex = index;
+        let revoked = 0;
         if (task.completed && !task.isSleep && isXPAwardedToday(task)) {
-            const revoked = revokeXPForTask(task);
-            showToast(`🗑️ Block deleted, −${revoked} XP revoked`, "warn");
+            revoked = revokeXPForTask(task);
         }
         data.schedules[day].splice(index, 1);
         saveData();
@@ -3041,6 +3492,15 @@ function createTaskRow(task, index) {
         renderProgressTracker();
         renderWeeklyAnalytics();
         updateXPDisplay();
+        undoCapture(`🗑️ Block "${task.task || "Untitled"}" deleted${revoked ? " (−"+revoked+" XP)" : ""}`, () => {
+            data.schedules[day] = dayTasksBefore;
+            data.xp = dataXpBefore;
+            saveData();
+            renderTasks();
+            renderProgressTracker();
+            renderWeeklyAnalytics();
+            updateXPDisplay();
+        });
     });
 
     if (!Array.isArray(task.microTasks)) task.microTasks = [];
@@ -3647,7 +4107,7 @@ function toggleSidebar() {
     if (!sidebar) return;
 
     const isOpen = sidebar.classList.toggle("open");
-    if (arrow) arrow.textContent = isOpen ? "▶" : "◀";
+    if (arrow) arrow.textContent = isOpen ? "›" : "‹";
 }
 
 function populatePresetMenus() {
@@ -3675,122 +4135,302 @@ function populatePresetMenus() {
     updateNotifBtnLabel();
 }
 
-async function applyPreset() {
-    const select = document.getElementById("preset-select");
-    if (!select || !select.value) return alert("Select a preset first.");
-    const name = select.value;
-    if (!confirm(`Apply "${name}" to today and upcoming days only? Past days stay as-is (no XP taken from them).`)) return;
+// ===========================================================================
+// PRESET APPLY SYSTEM - rewritten from scratch
+// ---------------------------------------------------------------------------
+// Modes:
+//   "whole" -> the FULL preset day replaces the day (morning slots included).
+//              Completed blocks are wiped and the XP they earned today is taken back.
+//   "rest"  -> only what is left of the day is replaced. Blocks that already
+//              happened (and every completed block) stay exactly as they are,
+//              with their XP. The preset takes over from the current time.
+// Future days always get the full preset day, because the whole day is still ahead.
+// ===========================================================================
 
-    const todayIdx = typeof getTodayIndex === "function" ? getTodayIndex() : 0;
+// Read one day out of a preset and return clean, unchecked blocks.
+function getPresetDayBlocks(presetName, day) {
+    const preset = data.presets && data.presets[presetName];
+    if (!preset || typeof preset !== "object") return null;
+    const raw = preset[day];
+    if (!Array.isArray(raw)) return null;
+    return raw
+        .filter(b => b && (b.task || b.activity))
+        .map(b => ({
+            task: String(b.task || b.activity || "Block"),
+            start: String(b.start || "09:00").slice(0, 5),
+            end: String(b.end || "10:00").slice(0, 5),
+            completed: false,
+            xpAwarded: false,
+            xpAmount: 0,
+            keyGenerated: false,
+            isSleep: !!b.isSleep,
+            notes: b.notes || ""
+        }))
+        .sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
+}
+
+function blocksOverlap(list, startM, endM) {
+    return (list || []).some((b) => {
+        if (!b) return false;
+        const bs = timeToMinutes(b.start);
+        const be = timeToMinutes(b.end);
+        if (be <= bs) return false;
+        return startM < be && endM > bs;
+    });
+}
+
+// Take back the XP that was earned today by the given blocks.
+function revokeXPForBlocks(blocks) {
     let lost = 0;
-    let daysTouched = 0;
+    (blocks || []).forEach((t) => {
+        try {
+            if (!t || t.isSleep) return;
+            if (t.completed && isXPAwardedToday(t)) {
+                lost += revokeXPForTask(t) || 0;
+            }
+        } catch (e) {}
+    });
+    return lost;
+}
+
+// Write a preset into one day. Returns { changed, lost, reason }.
+function writePresetToDay(day, presetName, mode, isToday) {
+    const blocks = getPresetDayBlocks(presetName, day);
+    const existing = Array.isArray(data.schedules[day]) ? data.schedules[day] : [];
+
+    // The preset has nothing for this day -> leave the day untouched.
+    if (!blocks || !blocks.length) {
+        return { changed: false, lost: 0, reason: "no-blocks" };
+    }
+
+    const nowM = isToday ? minutesNow() : -1;
+
+    // "whole day/week" and every future day: the full preset day replaces it.
+    if (mode === "whole" || nowM < 0) {
+        const lost = revokeXPForBlocks(existing);
+        data.schedules[day] = blocks.map(b => Object.assign({}, b));
+        return { changed: true, lost: lost, reason: "whole" };
+    }
+
+    // "rest of the day": keep what already happened, preset takes over from now.
+    const kept = existing.filter((b) => {
+        if (!b) return false;
+        if (b.completed) return true;                       // done -> keep with its XP
+        return timeToMinutes(b.end) <= nowM;                // already over -> history
+    });
+
+    const fromNow = [];
+    blocks.forEach((b) => {
+        const s = timeToMinutes(b.start);
+        const e = timeToMinutes(b.end);
+        if (e <= nowM) return;                              // already gone -> skip
+        const start = s < nowM ? nowM : s;                  // still running -> start now
+        const end = e;
+        if (end <= start) return;
+        if (blocksOverlap(kept, start, end)) return;        // clash with something kept
+        if (blocksOverlap(fromNow, start, end)) return;     // clash with another preset block
+        fromNow.push(Object.assign({}, b, { start: minutesToTime(start), end: minutesToTime(end) }));
+    });
+
+    const next = kept.concat(fromNow);
+    next.sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
+    data.schedules[day] = next;
+    return { changed: true, lost: 0, reason: "rest" };
+}
+
+// Interactive MODAL that asks how to apply a preset when today has completed blocks.
+// Modeled on the recovery modal so the buttons are always clickable.
+// Resolves "whole" | "rest" | "cancel".
+function showPresetApplyChoiceModal(dayLabel, checkedCount) {
+    return new Promise((resolve) => {
+        let modal = document.getElementById("preset-choice-modal");
+        if (!modal) {
+            modal = document.createElement("div");
+            modal.id = "preset-choice-modal";
+            modal.className = "modal-overlay";
+            modal.innerHTML = `<div class="modal-box preset-choice-modal">
+              <div class="modal-header"><h3>📋 Apply preset</h3><button class="close-btn" id="pc-close">&#10005;</button></div>
+              <div class="modal-body">
+                <p class="preset-choice-hint">You have <strong>${checkedCount}</strong> completed block(s) for <strong>${dayLabel}</strong>. How do you want to apply the preset?</p>
+                <div class="preset-choice-options">
+                  <button type="button" class="preset-choice-option preset-choice-option-clean" id="pc-clean">
+                    <span class="preset-choice-option-icon">✨</span>
+                    <span class="preset-choice-option-text">
+                      <b>Cleanly apply for the whole day/week</b>
+                      <small>Every day becomes the full preset day, morning slots included. Completed blocks are cleared and the XP they earned today is taken back.</small>
+                    </span>
+                  </button>
+                  <button type="button" class="preset-choice-option preset-choice-option-rest" id="pc-rest">
+                    <span class="preset-choice-option-icon">⏭️</span>
+                    <span class="preset-choice-option-text">
+                      <b>Apply for the rest of the day/week</b>
+                      <small>Today keeps what already happened (and its XP), and the preset takes over from now. The rest of the week becomes the full preset day.</small>
+                    </span>
+                  </button>
+                </div>
+              </div>
+              <div class="modal-footer">
+                <button class="btn-cancel" id="pc-cancel">Cancel</button>
+              </div>
+            </div>`;
+            document.body.appendChild(modal);
+        }
+        const cleanBtn = modal.querySelector("#pc-clean");
+        const restBtn = modal.querySelector("#pc-rest");
+        const cancelBtn = modal.querySelector("#pc-cancel");
+        const closeBtn = modal.querySelector("#pc-close");
+        const done = (val) => {
+            try {
+                modal.classList.add("hidden");
+                cleanBtn.onclick = null; restBtn.onclick = null;
+                cancelBtn.onclick = null; closeBtn.onclick = null;
+            } catch (e) {}
+            resolve(val);
+        };
+        cleanBtn.onclick = () => done("whole");
+        restBtn.onclick = () => done("rest");
+        cancelBtn.onclick = () => done("cancel");
+        closeBtn.onclick = () => done("cancel");
+        modal.classList.remove("hidden");
+        try { cleanBtn.focus(); } catch (e) {}
+    });
+}
+
+// Ask how to apply. Only asked when today already has completed blocks.
+// Without completed blocks the WHOLE day is replaced (the preset starts at
+// the beginning of the day) - it must not silently start from "now".
+async function askPresetApplyMode(dayLabel, checkedCount) {
+    if (!checkedCount) return "whole";
+    const choice = await showPresetApplyChoiceModal(dayLabel, checkedCount);
+    if (choice === "cancel") return "cancel";
+    return choice === "whole" ? "whole" : "rest";
+}
+
+// Shared core: apply a preset to today and every upcoming day.
+async function applyPresetToWeek(presetName) {
+    const name = presetName;
+    if (!name || !data.presets || !data.presets[name]) {
+        showToast("That preset no longer exists", "warn");
+        return false;
+    }
+    const todayIdx = typeof getTodayIndex === "function" ? getTodayIndex() : 0;
+    const todayName = DAYS[todayIdx];
+    const checked = ((data.schedules && data.schedules[todayName]) || []).filter(b => b.completed).length;
+
+    const mode = await askPresetApplyMode("today", checked);
+    if (mode === "cancel") return false;
+    const schedulesBefore = JSON.parse(JSON.stringify(data.schedules));
+    const appliedRoutineBefore = data.appliedRoutine;
+    const dataXpBefore = data.xp;
+
+    let lost = 0;
+    let changed = 0;
     for (let i = todayIdx; i < DAYS.length; i++) {
         const day = DAYS[i];
-        daysTouched++;
-        const incoming = deepClone(data.presets[name][day] || []);
-        const mode = await computePresetApplyMode(day);
-        if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incoming, mode);
-        else {
-            const blocks = incoming.map(x => ({ ...x, completed: false, xpAwarded: false, xpAmount: 0, keyGenerated: false }));
-            if (mode === "cleanApply") blocks.forEach(b => { b.completed = false; });
-            data.schedules[day] = blocks;
-        }
+        const r = writePresetToDay(day, name, mode, i === todayIdx);
+        lost += r.lost || 0;
+        if (r.changed) changed++;
     }
     data.appliedRoutine = name;
     saveData();
     renderCurrentDay();
     updateXPDisplay();
     enforceLocksAfterXPChange();
-    select.value = "";
+    const scope = mode === "whole" ? "whole day/week" : "rest of day/week";
     showSavedMessage(lost > 0
-        ? `✓ "${name}" applied to ${daysTouched} day(s) from today onward (−${lost} XP taken back from today only)`
-        : `✓ "${name}" applied to ${daysTouched} day(s) from today onward.`);
-}
-
-// Interactive toast that asks how to apply a preset when the day has completed blocks.
-// Resolves "cleanApply" (uncheck everything) or "preserveDone" (keep already-checked blocks).
-// The choice toast auto-resolves to "preserveDone" after ~8 seconds if untouched.
-function showPresetApplyChoiceToast(dayName, checkedCount) {
-    return new Promise((resolve) => {
-        document.querySelectorAll(".preset-choice-toast").forEach((t) => { try { t.remove(); } catch (e) {} });
-        const el = document.createElement("div");
-        el.className = "sync-toast preset-choice-toast";
-        el.textContent = `You have ${checkedCount} completed block(s) for ${dayName}. How to apply the preset?`;
-        el.style.zIndex = "2147483647";
-        el.style.cursor = "default";
-
-        const btnClean = document.createElement("button");
-        btnClean.type = "button";
-        btnClean.textContent = "Cleanly whole day/week";
-        btnClean.className = "app-settings-update-btn";
-        btnClean.style.marginLeft = "8px";
-        btnClean.onclick = () => { try { el.remove(); } catch (e) {}; resolve("cleanApply"); };
-
-        const btnRest = document.createElement("button");
-        btnRest.type = "button";
-        btnRest.textContent = "Rest of day/week";
-        btnRest.className = "app-settings-update-btn";
-        btnRest.style.marginLeft = "6px";
-        btnRest.onclick = () => { try { el.remove(); } catch (e) {}; resolve("preserveDone"); };
-
-        const btnCancel = document.createElement("button");
-        btnCancel.type = "button";
-        btnCancel.textContent = "Cancel";
-        btnCancel.className = "app-settings-hint-btn";
-        btnCancel.style.marginLeft = "6px";
-        btnCancel.onclick = () => { try { el.remove(); } catch (e) {}; resolve("cancel"); };
-
-        el.appendChild(btnClean);
-        el.appendChild(btnRest);
-        el.appendChild(btnCancel);
-        document.body.appendChild(el);
-        setTimeout(() => el.classList.add("show"), 20);
-
-        const t = setTimeout(() => {
-            try { el.classList.remove("show"); setTimeout(() => { try { el.remove(); } catch (e) {} }, 450); } catch (e) {}
-            resolve("preserveDone");
-        }, 8000);
-        el._t = t;
+        ? `✓ "${name}" applied to ${changed} day(s) (${scope}) · −${lost} XP taken back`
+        : `✓ "${name}" applied to ${changed} day(s) (${scope}).`);
+    undoCapture(`📋 Preset "${name}" applied to ${changed} day(s)`, () => {
+        data.schedules = schedulesBefore;
+        data.appliedRoutine = appliedRoutineBefore;
+        data.xp = dataXpBefore;
+        saveData();
+        renderCurrentDay();
+        updateXPDisplay();
+        enforceLocksAfterXPChange();
     });
+    return true;
 }
 
-async function computePresetApplyMode(dayName) {
-    const blocks = (data.schedules && data.schedules[dayName]) || [];
-    const checked = blocks.filter(b => b.completed);
-    if (checked.length === 0) return "preserveDone";
-    const choice = await showPresetApplyChoiceToast(dayName, checked.length);
-    if (choice === "cleanApply") return "cleanApply";
-    return "preserveDone";
+// Shared core: apply a preset to one specific day.
+async function applyPresetToSingleDay(day, presetName) {
+    const name = presetName;
+    if (!name || !data.presets || !data.presets[name]) {
+        showToast("That preset no longer exists", "warn");
+        return false;
+    }
+    const todayIdx = typeof getTodayIndex === "function" ? getTodayIndex() : 0;
+    const isToday = (DAYS.indexOf(day) === todayIdx);
+    const checked = ((data.schedules && data.schedules[day]) || []).filter(b => b.completed).length;
+
+    const mode = await askPresetApplyMode(isToday ? "today" : day, checked);
+    if (mode === "cancel") return false;
+    const schedulesBefore = JSON.parse(JSON.stringify(data.schedules));
+    const appliedRoutineBefore = data.appliedRoutine;
+    const dataXpBefore = data.xp;
+
+    const r = writePresetToDay(day, name, mode, isToday);
+    if (!r.changed && r.reason === "no-blocks") {
+        showToast(`"${name}" has no blocks for ${day}`, "info");
+        return false;
+    }
+    data.appliedRoutine = `${name} → ${day}`;
+    saveData();
+    renderCurrentDay();
+    updateXPDisplay();
+    enforceLocksAfterXPChange();
+    showSavedMessage(r.lost > 0
+        ? `✓ "${name}" applied to ${day} · −${r.lost} XP taken back`
+        : `✓ "${name}" applied to ${day}.`);
+    undoCapture(`📋 Preset "${name}" applied to ${day}`, () => {
+        data.schedules = schedulesBefore;
+        data.appliedRoutine = appliedRoutineBefore;
+        data.xp = dataXpBefore;
+        saveData();
+        renderCurrentDay();
+        updateXPDisplay();
+        enforceLocksAfterXPChange();
+    });
+    return true;
 }
 
+// Entry point: master preset select, and the AI assistant (which passes a name).
+async function applyPreset(presetName) {
+    let name = presetName;
+    if (!name) {
+        const select = document.getElementById("preset-select");
+        name = (select && select.value) ? select.value : "";
+    }
+    if (!name) return alert("Select a preset first.");
+    if (!confirm(`Apply "${name}" to today and upcoming days only? Past days stay as-is.`)) return false;
+    const ok = await applyPresetToWeek(name);
+    const select = document.getElementById("preset-select");
+    if (select) select.value = "";
+    return ok;
+}
+
+// Entry point: the play button in the Preset Manager list.
+async function applyNamedPreset(name) {
+    if (!name || !data.presets || !data.presets[name]) return;
+    if (!confirm(`Apply "${name}" to today and upcoming days only? Past days stay as-is.`)) return false;
+    return applyPresetToWeek(name);
+}
+
+// Entry point: the "Single Day Template" select in the sidebar.
 async function applySingleDayPreset() {
     const select = document.getElementById("single-day-preset-select");
     if (!select || !select.value) return alert("Select a preset first.");
     const name = select.value;
     const day = DAYS[data.currentDay];
-
-    const incomingDay = deepClone(data.presets[name][day] || []);
-    const mode = await computePresetApplyMode(day);
-    if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incomingDay, mode);
-    else data.schedules[day] = incomingDay.map(x => ({ ...x, completed: false, xpAwarded: false, xpAmount: 0 }));
-    data.appliedRoutine = `${name} → ${day}`;
-    saveData();
-    renderCurrentDay();
-    updateXPDisplay();
+    const ok = await applyPresetToSingleDay(day, name);
     select.value = "";
-    showSavedMessage(`✓ "${name}" applied to ${day}.`);
+    return ok;
 }
 
-async function applyCustomDayPreset(day,name){
-    const incomingDay = deepClone(data.presets[name][day] || []);
-    const mode = await computePresetApplyMode(day);
-    if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incomingDay, mode);
-    else data.schedules[day] = incomingDay.map(x => ({ ...x, completed: false, xpAwarded: false, xpAmount: 0 }));
-    data.appliedRoutine = `${name} → ${day}`;
-    saveData();
-    renderCurrentDay();
-    updateXPDisplay();
-    showSavedMessage(`✓ "${name}" applied to ${day}.`);
+// Entry point: the AI assistant applying a preset to one specific day.
+async function applyCustomDayPreset(day, name) {
+    if (!day || !name) return false;
+    return applyPresetToSingleDay(day, name);
 }
 
 function createNewPreset() {
@@ -3800,8 +4440,7 @@ function createNewPreset() {
     const name = input.value.trim();
     if (!name || data.presets[name]) return alert("Enter a valid new preset name.");
 
-    const newPreset = {};
-    DAYS.forEach(day => newPreset[day] = deepClone(data.schedules[day]));
+    const newPreset = snapshotScheduleAsPreset(data.schedules);
     data.presets[name] = newPreset;
     saveData();
     populatePresetMenus();
@@ -4574,11 +5213,12 @@ function isNetworkErrorLike(x) {
     } catch (e) { return false; }
 }
 
-function showToast(msg, kind) {
+function showToast(msg, kind, opts) {
+    opts = opts || {};
     try {
         if (typeof isOldManMode === "function" && isOldManMode()) {
-            const msg = String(arguments[0] || "");
-            if (/\bXP\b|crate|level\s*up|rank up|booster|streak broken|keys?/i.test(msg)) return;
+            const m = String(arguments[0] || "");
+            if (/\bXP\b|crate|level\s*up|rank up|booster|streak broken|keys?/i.test(m)) return;
         }
     } catch (e) {}
 
@@ -4595,10 +5235,49 @@ function showToast(msg, kind) {
     const el = document.createElement("div");
     el.className = "sync-toast" + (kind ? " toast-" + kind : "");
     el.textContent = msg;
+    if (opts.action) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "toast-action-btn";
+        btn.textContent = opts.action.label;
+        btn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            try { opts.action.onClick(); } catch (e) {}
+            try { el.remove(); } catch (e) {}
+        });
+        el.appendChild(btn);
+    }
     el.style.zIndex = "2147483646";
     document.body.appendChild(el);
     setTimeout(() => el.classList.add("show"), 20);
-    setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 450); }, 7000);
+    const ttl = (opts && opts.duration) ? Number(opts.duration) : 7000;
+    setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 450); }, ttl);
+}
+
+/* ---------------------------------------------------------------------------
+   GLOBAL UNDO (Ctrl+Z / toast "Undo")
+   Reverses destructive mutations. Stack lives only for the life of the tab;
+   closing the app / Electron window drops it.
+   --------------------------------------------------------------------------- */
+const UNDO_LIMIT = 25;
+const UNDO_STACK = [];
+
+function undoCapture(label, restoreFn) {
+    UNDO_STACK.push({ label, restore: restoreFn, at: Date.now() });
+    if (UNDO_STACK.length > UNDO_LIMIT) UNDO_STACK.shift();
+    showToast(`${label} · Undo`, "warn", {
+        action: { label: "Undo", onClick: performUndo },
+        duration: 8000
+    });
+}
+
+function performUndo() {
+    const entry = UNDO_STACK.pop();
+    if (!entry) { showToast("Nothing to undo.", "info"); return; }
+    try { entry.restore(); } catch (e) { console.warn("[undo] restore failed", e); }
+    try { saveData(); } catch (e) {}
+    try { renderCurrentDay(); } catch (e) {}
+    showToast("Undone: " + entry.label, "success");
 }
 
 function enforceLocksAfterXPChange() {
@@ -4655,68 +5334,24 @@ function showThemeLockedPopup(theme) {
     document.body.appendChild(el);
 }
 
-function mergeDaySchedulePreservingDone(day, incomingBlocks, mode) {
-    const preserveDone = (mode !== "cleanApply");
-    const prev = (data.schedules[day] || []).slice();
-    const incoming = Array.isArray(incomingBlocks) ? incomingBlocks : [];
-    const next = incoming.map((blk) => {
-        const start = String(blk.start || "09:00").slice(0, 5);
-        const end = String(blk.end || "10:00").slice(0, 5);
-        const name = String(blk.task || blk.activity || "Block");
-        const match = prev.find((p) =>
-            String(p.task || "").toLowerCase() === name.toLowerCase() &&
-            String(p.start || "").slice(0, 5) === start &&
-            String(p.end || "").slice(0, 5) === end &&
-            (p.completed || p.xpAwarded)
-        );
-        if (match && preserveDone) {
-            return {
-                task: name, start, end,
-                completed: true,
-                xpAwarded: !!match.xpAwarded,
-                xpAmount: match.xpAmount || 0,
-                keyGenerated: !!match.keyGenerated,
-                isSleep: !!(blk.isSleep || match.isSleep),
-                notes: blk.notes || match.notes || ""
-            };
-        }
-        return {
-            task: name, start, end,
-            completed: false, xpAwarded: false, xpAmount: 0, keyGenerated: false,
-            isSleep: !!blk.isSleep, notes: blk.notes || ""
-        };
-    });
-    // Preserve previously-completed blocks that no longer exist in the incoming set,
-    // but only when we are NOT cleanly re-applying the whole day/week.
-    if (preserveDone) {
-        prev.filter(p => p && (p.completed || p.xpAwarded) && !p.isSleep).forEach((p) => {
-            const still = next.some(n =>
-                String(n.task || "").toLowerCase() === String(p.task || "").toLowerCase() &&
-                String(n.start || "").slice(0, 5) === String(p.start || "").slice(0, 5)
-            );
-            if (!still) {
-                next.push({
-                    task: p.task, start: p.start, end: p.end,
-                    completed: true, xpAwarded: !!p.xpAwarded, xpAmount: p.xpAmount || 0,
-                    keyGenerated: !!p.keyGenerated, isSleep: !!p.isSleep, notes: p.notes || ""
-                });
-            }
-        });
-    }
-    next.sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
-    data.schedules[day] = next;
-    return next;
-}
-
 function clawbackDayXP(day, opts) {
     return 0;
 }
 
 function clearDaySchedule(day) {
+    const dayTasksBefore = JSON.parse(JSON.stringify(data.schedules[day] || []));
+    const dataXpBefore = data.xp;
     clawbackDayXP(day);
     data.schedules[day] = [];
     saveData();
     updateXPDisplay();
+    undoCapture(`🧹 Day "${day}" cleared`, () => {
+        data.schedules[day] = dayTasksBefore;
+        data.xp = dataXpBefore;
+        saveData();
+        updateXPDisplay();
+        renderCurrentDay();
+    });
 }
 
 function clearWeekSchedules() {
@@ -5768,8 +6403,29 @@ function isBuiltInPreset(name) {
     return Object.prototype.hasOwnProperty.call(BUILT_IN_PRESETS, name);
 }
 
+/* Built-in presets are REMOVED by default: they are not in the preset list,
+   not in the dropdowns and not even in data.presets. The "Restore built-in
+   presets" button brings all of them back exactly once. */
+function builtInPresetsRemoved() {
+    return data.builtInPresetsRemoved !== false;
+}
+
+function syncBuiltInPresets() {
+    const names = Object.keys(BUILT_IN_PRESETS);
+    data.presets = data.presets || {};
+    if (builtInPresetsRemoved()) {
+        names.forEach(name => { delete data.presets[name]; });
+        return;
+    }
+    names.forEach(name => {
+        if (!data.presets[name]) data.presets[name] = convertPreset(BUILT_IN_PRESETS[name]);
+    });
+}
+
 function isPresetHidden(name) {
-    return isBuiltInPreset(name) && getHiddenBuiltIns().includes(name);
+    if (!isBuiltInPreset(name)) return false;
+    if (builtInPresetsRemoved()) return true;
+    return getHiddenBuiltIns().includes(name);
 }
 
 function hideBuiltInPreset(name) {
@@ -5777,6 +6433,7 @@ function hideBuiltInPreset(name) {
     const list = getHiddenBuiltIns();
     if (!list.includes(name)) list.push(name);
     data.hiddenBuiltInPresets = list;
+    delete data.presets[name];
     saveData();
     renderPresetsManager();
     populatePresetMenus();
@@ -5784,14 +6441,45 @@ function hideBuiltInPreset(name) {
 }
 
 function unhideBuiltInPreset(name) {
+    if (!isBuiltInPreset(name)) return;
     data.hiddenBuiltInPresets = getHiddenBuiltIns().filter((n) => n !== name);
-    if (!data.presets[name] && BUILT_IN_PRESETS[name]) {
-        data.presets[name] = convertPreset(BUILT_IN_PRESETS[name]);
-    }
+    delete data.presets[name];
+    data.presets[name] = convertPreset(BUILT_IN_PRESETS[name]);
     saveData();
     renderPresetsManager();
     populatePresetMenus();
     showToast(`Restored "${name}"`, "info");
+}
+
+/* Restore every built-in preset in one click - each one exactly once, so a
+   second click can never create duplicates. */
+function restoreBuiltInPresets() {
+    const names = Object.keys(BUILT_IN_PRESETS);
+    data.builtInPresetsRemoved = false;
+    data.hiddenBuiltInPresets = [];
+    data.presets = data.presets || {};
+    names.forEach(name => {
+        delete data.presets[name];
+        data.presets[name] = convertPreset(BUILT_IN_PRESETS[name]);
+    });
+    saveData();
+    renderPresetsManager();
+    populatePresetMenus();
+    showToast(`📦 Restored ${names.length} built-in preset${names.length === 1 ? "" : "s"}`, "success");
+    return names.length;
+}
+
+/* Remove the built-in presets again (they stay available via Restore). */
+function removeBuiltInPresets() {
+    const names = Object.keys(BUILT_IN_PRESETS);
+    data.builtInPresetsRemoved = true;
+    data.hiddenBuiltInPresets = [];
+    names.forEach(name => { delete data.presets[name]; });
+    saveData();
+    renderPresetsManager();
+    populatePresetMenus();
+    showToast(`📦 Removed ${names.length} built-in preset${names.length === 1 ? "" : "s"}`, "info");
+    return names.length;
 }
 
 function renderPresetsManager() {
@@ -5801,11 +6489,28 @@ function renderPresetsManager() {
     data.presets = data.presets || {};
     listContainer.innerHTML = "";
 
+    const builtInCount = Object.keys(BUILT_IN_PRESETS).length;
+    const removed = builtInPresetsRemoved();
     const names = Object.keys(data.presets).filter((name) => !isPresetHidden(name));
     const hidden = getHiddenBuiltIns().filter((name) => isBuiltInPreset(name));
 
+    /* The one-click restore / remove control for the built-in presets. */
+    const bar = document.createElement("div");
+    bar.className = "preset-builtin-actions";
+    bar.innerHTML = removed
+        ? `<button type="button" class="preset-btn btn-create-scratch preset-restore-builtins" onclick="restoreBuiltInPresets()">
+               📦 Restore Built-in Presets (${builtInCount})
+           </button>`
+        : `<button type="button" class="preset-btn btn-create-scratch preset-restore-builtins" onclick="removeBuiltInPresets()">
+               📦 Remove Built-in Presets
+           </button>`;
+    listContainer.appendChild(bar);
+
     if (names.length === 0 && hidden.length === 0) {
-        listContainer.innerHTML = `<p style="color:#aaa; font-size:0.8rem;">No custom presets saved.</p>`;
+        const empty = document.createElement("p");
+        empty.className = "theme-hint";
+        empty.textContent = "No custom presets saved.";
+        listContainer.appendChild(empty);
         return;
     }
 
@@ -5817,10 +6522,12 @@ function renderPresetsManager() {
         const actionBtn = builtIn
             ? `<button type="button" onclick="hideBuiltInPreset('${safe}')" class="btn-icon" title="Hide built-in preset">🙈</button>`
             : `<button type="button" onclick="deletePreset('${safe}')" class="btn-icon" title="Delete Preset">🗑️</button>`;
+        const isRecurring = data.recurringRoutine === name;
         row.innerHTML = `
-            <span>${builtIn ? "📦 " : ""}${name}</span>
+            <span>${builtIn ? "📦 " : ""}${name}${isRecurring ? "  🔁" : ""}</span>
             <div class="preset-item-actions">
                 <button type="button" onclick="applyNamedPreset('${safe}')" class="btn-icon" title="Apply Preset">▶️</button>
+                <button type="button" onclick="toggleRecurringRoutine('${safe}')" class="btn-icon" title="${isRecurring ? "Stop repeating weekly" : "Repeat weekly"}" aria-pressed="${isRecurring}">${isRecurring ? "🔁" : "⏺"}</button>
                 ${actionBtn}
             </div>
         `;
@@ -5867,60 +6574,97 @@ function getTodoXPValue(text) {
     return xp + Math.min(30, Math.max(0, (data.streak || 0)));
 }
 
+// Build a clean preset object from the current schedule (no completed/XP state).
+function snapshotScheduleAsPreset(source) {
+    const out = {};
+    DAYS.forEach(day => {
+        const list = Array.isArray(source && source[day]) ? source[day] : [];
+        out[day] = dedupeBlockEntries(list
+            /* The auto sleep block is generated for every day - it must never
+               end up inside a preset, or applying the preset adds a second
+               (visible) sleep entry to the day. */
+            .filter(b => b && !b.isSleep && (b.task || b.activity))
+            .map(b => ({
+                task: String(b.task || b.activity || "Block"),
+                start: String(b.start || "09:00").slice(0, 5),
+                end: String(b.end || "10:00").slice(0, 5),
+                completed: false,
+                xpAwarded: false,
+                xpAmount: 0,
+                keyGenerated: false,
+                isSleep: false,
+                notes: b.notes || ""
+            })))
+            .sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
+    });
+    return out;
+}
+
+/* A user preset must never take a built-in name, otherwise it can never be
+   deleted (built-ins are protected) and the two would fight over one entry. */
+function uniquePresetName(name) {
+    let out = name;
+    let n = 2;
+    while (Object.prototype.hasOwnProperty.call(BUILT_IN_PRESETS, out)) {
+        out = name + " (" + n + ")";
+        n++;
+    }
+    return out;
+}
+
 function saveCurrentAsPreset() {
     const input = document.getElementById("save-preset-input");
-    const name = input ? input.value.trim() : "";
+    const raw = input ? input.value.trim() : "";
 
-    if (!name) {
+    if (!raw) {
         alert("Please enter a name for your preset.");
         return;
     }
 
-    data.presets[name] = deepClone(data.schedules);
+    const name = uniquePresetName(raw);
+    data.presets[name] = snapshotScheduleAsPreset(data.schedules);
     saveData();
     renderPresetsManager();
     populatePresetMenus();
     closeScratchBuilder();
-    input.value = "";
-    alert(`Saved current schedule as "${name}"!`);
-}
-
-function applyNamedPreset(name) {
-    if (!data.presets[name]) return;
-    if (!confirm(`Apply "${name}" to today and upcoming days only? Past days stay as-is (XP kept).`)) return;
-    const infoBefore = getLevelInfo(data.xp || 0);
-    const todayIdx = typeof getTodayIndex === "function" ? getTodayIndex() : 0;
-    let lost = 0;
-    let daysTouched = 0;
-    DAYS.forEach((day, i) => {
-        if (i < todayIdx) return;
-        daysTouched++;
-        const incoming = deepClone(data.presets[name][day] || []);
-        if (typeof mergeDaySchedulePreservingDone === "function") mergeDaySchedulePreservingDone(day, incoming);
-        else data.schedules[day] = incoming.map(x => ({ ...x, completed: false, xpAwarded: false, xpAmount: 0, keyGenerated: false }));
-    });
-    data.appliedRoutine = name;
-    saveData();
-    renderCurrentDay();
-    updateXPDisplay();
-    const infoAfter = getLevelInfo(data.xp || 0);
-    if (infoAfter.levelIndex < infoBefore.levelIndex) {
-        showLevelDown(infoBefore.rank, infoAfter.rank);
+    if (input) input.value = "";
+    if (name !== raw) {
+        alert(`"${raw}" is a built-in preset name, so it was saved as "${name}".`);
+    } else {
+        alert(`Saved current schedule as "${name}"!`);
     }
-    enforceLocksAfterXPChange();
-    showSavedMessage(lost > 0
-        ? `✓ "${name}" applied to ${daysTouched} day(s) from today onward (−${lost} XP taken back from today only)`
-        : `✓ "${name}" applied to ${daysTouched} day(s) from today onward`);
 }
 
 function deletePreset(name) {
     if (Object.prototype.hasOwnProperty.call(BUILT_IN_PRESETS, name)) return alert("Built-in presets cannot be deleted.");
     if (confirm(`Are you sure you want to delete preset "${name}"?`)) {
+        const presetBefore = JSON.parse(JSON.stringify(data.presets[name]));
         delete data.presets[name];
         saveData();
         renderPresetsManager();
         populatePresetMenus();
+        undoCapture(`🗑️ Preset "${name}" deleted`, () => {
+            data.presets[name] = presetBefore;
+            saveData();
+            renderPresetsManager();
+            populatePresetMenus();
+        });
     }
+}
+
+function toggleRecurringRoutine(name) {
+    if (data.recurringRoutine === name) {
+        data.recurringRoutine = null;
+        showToast("Recurring routine cleared", "info");
+    } else {
+        if (!data.presets || !data.presets[name]) return alert("Preset not found.");
+        data.recurringRoutine = name;
+        data.appliedRoutine = name;
+        showToast("Recurring routine: " + name, "success");
+    }
+    saveData();
+    renderPresetsManager();
+    renderCurrentDay();
 }
 
 function openScratchBuilder() {
@@ -5987,15 +6731,21 @@ function renderBuilderTasks() {
 }
 
 function saveScratchPreset() {
-    const title = document.getElementById("scratch-preset-title").value.trim();
+    const field = document.getElementById("scratch-preset-title");
+    const title = field ? field.value.trim() : "";
     if (!title) return alert("Please give your new preset a name.");
 
-    data.presets[title] = scratchPresetData;
+    const name = uniquePresetName(title);
+    data.presets[name] = snapshotScheduleAsPreset(scratchPresetData);
     saveData();
     renderPresetsManager();
     populatePresetMenus();
     closeScratchBuilder();
-    alert(`Successfully created preset "${title}"!`);
+    if (name !== title) {
+        alert(`"${title}" is a built-in preset name, so it was saved as "${name}".`);
+    } else {
+        alert(`Successfully created preset "${name}"!`);
+    }
 }
 
 document.addEventListener("input", event => {
@@ -6006,6 +6756,16 @@ document.addEventListener("input", event => {
 });
 
 document.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        const tag = document.activeElement?.tagName;
+        const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+        if (!typing) {
+            event.preventDefault();
+            performUndo();
+        }
+        return;
+    }
+
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
         event.preventDefault();
         saveSchedule();
@@ -6022,12 +6782,22 @@ document.addEventListener("keydown", event => {
     if (event.key === "Escape") {
         const sidebar = document.getElementById("preset-sidebar");
         if (sidebar && sidebar.classList.contains("open")) toggleSidebar();
-        const todo = document.getElementById("todo-drawer");
-        if (todo && !todo.classList.contains("hidden")) toggleTodoDrawer();
         const tl = document.getElementById("timeline-page");
         if (tl && !tl.classList.contains("hidden")) closeTimelinePage();
         const prog = document.getElementById("progress-panel");
         if (prog && !prog.classList.contains("hidden")) closeProgressPanel();
+        const crates = document.getElementById("crates-page");
+        if (crates && crates.classList.contains("show")) closeCratesPage();
+        const boosters = document.getElementById("boosters-page");
+        if (boosters && boosters.classList.contains("show")) closeBoostersPage();
+        const cal = document.getElementById("calendar-page");
+        if (cal && cal.classList.contains("show")) closeCalendarPage();
+        const settings = document.getElementById("app-settings-panel");
+        if (settings && settings.classList.contains("show")) toggleAppSettings(false, true);
+        const quests = document.getElementById("quests-panel");
+        if (quests && quests.classList.contains("show")) closeQuestsPanel();
+        const todo = document.getElementById("todo-drawer");
+        if (todo && todo.classList.contains("show")) toggleTodoDrawer(false);
     }
 });
 
@@ -6036,12 +6806,17 @@ document.addEventListener("click", (e) => {
     const toggleBtn = document.getElementById("sidebar-toggle-btn");
     if (!sidebar || !sidebar.classList.contains("open")) return;
 
+    /* A click inside a custom dropdown popup belongs to the sidebar: it must
+       not count as "clicked outside" and close the panel. */
+    if (e.target && e.target.closest && e.target.closest(".fx-select-menu")) return;
+
     if (!sidebar.contains(e.target) && (!toggleBtn || !toggleBtn.contains(e.target))) {
         toggleSidebar();
     }
 });
 
 function openMusicPage() {
+    closeBackgroundModalsForPage("music-page");
     const page = document.getElementById("music-page");
     if (!page) return;
     page.classList.remove("hidden");
@@ -6057,6 +6832,7 @@ function openMusicPage() {
         _focusTaskRef = { task: active, index: (data.schedules[day] || []).indexOf(active), day };
     }
     updateFocusTimerDisplay();
+    try { renderFocusStats(); } catch (e) {}
     renderMicroTasks();
     renderLocalTrackList();
     updateNowPlayingVisibility();
@@ -6145,6 +6921,9 @@ function listCloudCandidates() {
     add(typeof window !== "undefined" ? window.MOMENTO_CLOUD_API : "");
     add(localStorage.getItem("MOMENTO_MUSIC_API"));
     add(localStorage.getItem("MOMENTO_MUSIC_API"));
+    /* Same host first: it is correct for localhost, LAN and hosted/tunnelled
+       deployments alike. */
+    add(sameOriginApiBase());
     add("http://127.0.0.1:8787");
     add("http://localhost:8787");
     return out;
@@ -6355,7 +7134,7 @@ async function authSignup(username, password) {
     }
 
     try {
-        const base = (localStorage.getItem("MOMENTO_MUSIC_API") || "http://127.0.0.1:8787").replace(/\/$/, "");
+        const base = (localStorage.getItem("MOMENTO_MUSIC_API") || sameOriginApiBase() || "http://127.0.0.1:8787").replace(/\/$/, "");
         const res = await fetch(base + "/api/auth/signup", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -6418,7 +7197,7 @@ async function authLogin(username, password) {
 
     
     try {
-        const base = (localStorage.getItem("MOMENTO_MUSIC_API") || "http://127.0.0.1:8787").replace(/\/$/, "");
+        const base = (localStorage.getItem("MOMENTO_MUSIC_API") || sameOriginApiBase() || "http://127.0.0.1:8787").replace(/\/$/, "");
         const res = await fetch(base + "/api/auth/login", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -6477,10 +7256,32 @@ async function authLogin(username, password) {
     showWelcomeBack();
 }
 
+/* When a guest (no account) starts using Momento their data lives in the
+   generic STORAGE_KEY slot. The moment they sign in or sign up, that data
+   must move to their account slot — otherwise the app shows an empty
+   account and the guest copy is orphaned ("my data reset"). */
 function migrateLegacyDataIfAny(username) {
-    
-    
-    return;
+    if (!username) return;
+    try {
+        const key = "momento_user_data_" + username;
+        const profileKey = profileStorageKey(username);
+        const guestRaw = localStorage.getItem(STORAGE_KEY);
+        if (!guestRaw) return;
+        const guest = JSON.parse(guestRaw);
+        if (!isMeaningfulAppData(guest)) return;
+        const existingRaw = localStorage.getItem(key) || localStorage.getItem(profileKey);
+        const existing = existingRaw ? JSON.parse(existingRaw) : null;
+        const merged = existing
+            ? (typeof mergeAppData === "function" ? mergeAppData(existing, guest) : guest)
+            : guest;
+        const payload = JSON.stringify(merged);
+        localStorage.setItem(key, payload);
+        localStorage.setItem(profileKey, payload);
+        localStorage.setItem(STORAGE_KEY, payload);
+        console.log("[Momento] migrated guest data into account", username);
+    } catch (e) {
+        console.warn("[Momento] guest data migration failed", e);
+    }
 }
 
 function openWeeklyReview() {
@@ -6769,7 +7570,7 @@ function updateNpTimes() {
     dur.textContent = formatAudioTime(audio.duration);
 }
 
-const MUSIC_API = () => localStorage.getItem("MOMENTO_MUSIC_API") || "http://127.0.0.1:8787";
+const MUSIC_API = () => localStorage.getItem("MOMENTO_MUSIC_API") || sameOriginApiBase() || "http://127.0.0.1:8787";
 
 function escapeHtml(str) {
     return String(str == null ? "" : str)
@@ -7519,15 +8320,112 @@ function closeProgressPanel() {
     if (panel) panel.classList.add("hidden");
 }
 
-function toggleTodoDrawer() {
+function toggleTodoDrawer(force) {
     setTimeout(updateNowPlayingVisibility, 50);
     const d = document.getElementById("todo-drawer");
     if (!d) return;
-    d.classList.toggle("hidden");
-    if (!d.classList.contains("hidden")) renderTodos();
+    const open = force === true ? true : force === false ? false : !d.classList.contains("show");
+    setAppScreenState("todo-drawer", open);
+    if (open) renderTodos();
+}
+
+/* Keep exactly one screen in front. If a full-screen page is opened while a
+   modal is still open behind it, that modal is closed — otherwise the page
+   ends up with two independent scroll regions and the user can never tell
+   which one the wheel is controlling. */
+const APP_BACKDROP_SCREEN_IDS = [
+    "crates-page", "boosters-page", "calendar-page",
+    "todo-drawer", "app-settings-panel", "quests-panel"
+];
+
+function syncAppScreenBackdrop() {
+    const backdrop = document.getElementById("app-screen-backdrop");
+    if (!backdrop) return;
+    const active = APP_BACKDROP_SCREEN_IDS.some(id => {
+        const el = document.getElementById(id);
+        return el && el.classList.contains("show") && !el.classList.contains("hidden");
+    });
+    backdrop.classList.toggle("hidden", !active);
+}
+
+/* One visibility contract for every app screen: open = .show without .hidden;
+   closed = .hidden without .show. Only one backdrop screen can be active. */
+function setAppScreenState(id, open) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (open) closeBackgroundModalsForPage(id);
+    el.classList.toggle("show", !!open);
+    el.classList.toggle("hidden", !open);
+    el.setAttribute("aria-hidden", open ? "false" : "true");
+    syncAppScreenBackdrop();
+}
+
+/* Every .modal-overlay (event editor, yearly editor, preset choice, scratch
+   builder...) is a layer ON TOP of the app screens. It must be closed together
+   with the screen it belongs to, otherwise it stays behind the calendar and
+   pops out later ("both UIs load on top of each other"). */
+const APP_MODAL_OVERLAY_IDS = [
+    "cal-event-modal", "cal-yearly-modal", "scratch-preset-modal",
+    "preset-choice-modal", "copy-day-modal", "block-detail-modal"
+];
+
+function closeAppModalOverlays(exceptId) {
+    try {
+        document.querySelectorAll(".modal-overlay").forEach(el => {
+            if (!el) return;
+            if (exceptId && el.id === exceptId) return;
+            if (APP_MODAL_OVERLAY_IDS.indexOf(el.id) === -1 && !el.id) return;
+            el.classList.add("hidden");
+            el.setAttribute("aria-hidden", "true");
+        });
+    } catch (e) {}
+    return true;
+}
+
+function closeBackgroundModalsForPage(exceptId) {
+    const ids = [
+        "progress-panel", "weekly-review-panel", "app-customiser-panel", "widget-customiser-panel",
+        "crates-page", "boosters-page", "calendar-page", "timeline-page", "music-page",
+        "app-settings-panel", "todo-drawer", "quests-panel"
+    ];
+    ids.forEach(id => {
+        if (id === exceptId) return;
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.classList.remove("show");
+        el.classList.add("hidden");
+        el.setAttribute("aria-hidden", "true");
+    });
+    closeAppModalOverlays();
+    const detail = document.getElementById("quest-detail-overlay");
+    if (detail) detail.classList.remove("show");
+    if (exceptId !== "ai-chat" && typeof closeAiChat === "function") closeAiChat();
+    syncAppScreenBackdrop();
+    return true;
+}
+
+/* The AI chat is a floating surface, not a backdrop screen: it must never
+   force the backdrop on, but it does need to close other screens. */
+function closeAppScreensForAiChat() {
+    closeBackgroundModalsForPage("ai-chat");
+}
+
+function closeActiveAppScreen() {
+    const visible = APP_BACKDROP_SCREEN_IDS.find(id => {
+        const el = document.getElementById(id);
+        return el && el.classList.contains("show") && !el.classList.contains("hidden");
+    });
+    if (!visible) { syncAppScreenBackdrop(); return; }
+    if (visible === "crates-page") closeCratesPage();
+    else if (visible === "boosters-page") closeBoostersPage();
+    else if (visible === "calendar-page") closeCalendarPage();
+    else if (visible === "todo-drawer") toggleTodoDrawer(false);
+    else if (visible === "app-settings-panel") toggleAppSettings(false);
+    else if (visible === "quests-panel") closeQuestsPanel();
 }
 
 function openTimelinePage() {
+    closeBackgroundModalsForPage("timeline-page");
     setTimeout(updateNowPlayingVisibility, 50);
     if (!isFeatureUnlocked("timeline")) {
         const info = getLevelInfo(data.xp || 0);
@@ -7597,9 +8495,11 @@ function timelineRemoveBlock(index) {
     if (index < 0 || index >= tasks.length) return;
     if (tasks[index].isSleep) return;
     const task = tasks[index];
+    const dayTasksBefore = JSON.parse(JSON.stringify(tasks));
+    const dataXpBefore = data.xp;
+    let revoked = 0;
     if (task.completed && isXPAwardedToday(task)) {
-        const revoked = revokeXPForTask(task);
-        showToast(`🗑️ Block deleted, −${revoked} XP revoked`, "warn");
+        revoked = revokeXPForTask(task);
     }
     tasks.splice(index, 1);
     saveData();
@@ -7607,6 +8507,15 @@ function timelineRemoveBlock(index) {
     renderTasks();
     renderWeeklyAnalytics();
     updateXPDisplay();
+    undoCapture(`🗑️ Block "${task.task || "Untitled"}" deleted${revoked ? " (−"+revoked+" XP)" : ""}`, () => {
+        data.schedules[day] = dayTasksBefore;
+        data.xp = dataXpBefore;
+        saveData();
+        renderTimelinePage();
+        renderTasks();
+        renderWeeklyAnalytics();
+        updateXPDisplay();
+    });
 }
 
 let _focusTimerInterval = null;
@@ -7699,6 +8608,121 @@ function stopFocusTimerHard() {
     updateFocusTimerDisplay();
 }
 
+
+/* ==========================================================================
+   FUTURISTIC FOCUS PAGE - live ring timer + stats + 7 day chart
+   ========================================================================== */
+const FX_RING_CIRCUMFERENCE = 2 * Math.PI * 112;
+
+function updateFocusRing() {
+    try {
+        const ring = document.getElementById("fx-ring-progress");
+        if (!ring) return;
+        const total = (_focusIsBreak ? 5 : 25) * 60;
+        const secs = Math.max(0, Number(_focusSecondsLeft) || 0);
+        const pct = total > 0 ? Math.max(0, Math.min(1, 1 - (secs / total))) : 0;
+        ring.style.strokeDasharray = String(FX_RING_CIRCUMFERENCE);
+        ring.style.strokeDashoffset = String(FX_RING_CIRCUMFERENCE * (1 - pct));
+    } catch (e) {}
+}
+
+function logFocusMinute() {
+    try {
+        if (!data || typeof data !== "object") return;
+        if (!data.focusLog || typeof data.focusLog !== "object") data.focusLog = {};
+        const key = isoDate();
+        data.focusLog[key] = (Number(data.focusLog[key]) || 0) + 1;
+    } catch (e) {}
+}
+
+/* Focus history must survive a reload: the log lives in `data`, which is only
+   written when saveData() runs. Save right after a minute is logged. */
+function flushFocusLog() {
+    try { saveData(); } catch (e) {}
+}
+
+/* Rolling window that ENDS TODAY: the current day plus the six days before
+   it (not a Mon–Sun week). offsetDays shifts the whole window back, which is
+   how the previous 7–13 day window is built for the comparison. */
+function focusLogLastDays(count, offsetDays = 0) {
+    const out = [];
+    const log = (data && data.focusLog && typeof data.focusLog === "object") ? data.focusLog : {};
+    const letters = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const now = new Date();
+    now.setDate(now.getDate() - offsetDays);
+    for (let i = count - 1; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+        const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+        out.push({
+            key: key,
+            label: letters[d.getDay()],
+            dayNum: String(d.getDate()),
+            full: months[d.getMonth()] + " " + d.getDate(),
+            isToday: offsetDays === 0 && i === 0,
+            mins: Number(log[key]) || 0
+        });
+    }
+    return out;
+}
+
+function renderFocusStats() {
+    try {
+        const days = focusLogLastDays(7);
+        const prevDays = focusLogLastDays(7, 7); // 7-13 days ago
+        const total = days.reduce((sum, d) => sum + d.mins, 0);
+        const prevTotal = prevDays.reduce((sum, d) => sum + d.mins, 0);
+        const max = Math.max(45, ...days.map(d => d.mins));
+
+        const timeEl = document.getElementById("fx-stat-time");
+        if (timeEl) {
+            timeEl.textContent = total >= 60
+                ? Math.floor(total / 60) + "h " + String(total % 60).padStart(2, "0") + "m"
+                : total + "m";
+        }
+        const timeLabel = document.getElementById("fx-stat-time-label");
+        if (timeLabel) timeLabel.textContent = "Total focused time";
+        const tasksEl = document.getElementById("fx-stat-tasks");
+        if (tasksEl) tasksEl.textContent = String((data && data.totalTasksCompleted) || 0);
+        const streakEl = document.getElementById("fx-stat-streak");
+        if (streakEl) streakEl.textContent = String((data && data.streak) || 0);
+
+        // Week-over-week comparison + a short encouragement remark.
+        const deltaEl = document.getElementById("fx-stat-delta");
+        if (deltaEl) {
+            const diff = total - prevTotal;
+            const pct = prevTotal > 0 ? Math.round((diff / prevTotal) * 100) : (diff > 0 ? 100 : 0);
+            const isPos = diff > 0;
+            const isNeg = diff < 0;
+            const remark = isPos
+                ? "Good job, keep pushing! 🌱"
+                : (isNeg ? "Slower this week — let's bounce back 💪" : "Steady as ever — keep it rolling 🌿");
+            deltaEl.innerHTML = `
+                <span class="focus-stat-delta ${isPos ? "positive" : (isNeg ? "negative" : "neutral")}" style="font-size:0.75rem;font-weight:700;margin-top:8px;display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:999px;${isPos ? 'color:var(--fx-success);background:rgba(52,211,153,0.14)' : (isNeg ? 'color:var(--fx-danger);background:rgba(248,113,113,0.14)' : 'color:var(--muted-color);background:var(--fx-glass)')}">
+                    ${isPos ? "📈" : (isNeg ? "📉" : "➖")} ${Math.abs(pct)}% ${isPos ? "more" : (isNeg ? "less" : "same")} than last week
+                </span>
+                <span class="focus-stat-remark">${remark}</span>
+            `;
+        }
+
+        const chart = document.getElementById("fx-focus-chart");
+        if (chart) {
+            chart.innerHTML = days.map((d, i) => {
+                const h = Math.round((d.mins / max) * 100);
+                return '<div class="fx-chart-col' + (d.isToday ? ' is-today' : '') + '" title="' + d.full + ": " + d.mins + ' min">' +
+                    '<div class="fx-chart-bar-wrap"><div class="fx-chart-bar" style="height:' + Math.max(4, h) + '%;animation-delay:' + (i * 0.06) + 's"></div></div>' +
+                    '<div class="fx-chart-label">' + d.dayNum + '</div>' +
+                    '<div class="fx-chart-sub">' + d.label + '</div></div>';
+            }).join("");
+        }
+        const rangeChip = document.getElementById("fx-stats-range");
+        if (rangeChip) {
+            const first = days[0], last = days[days.length - 1];
+            rangeChip.textContent = first && last ? (first.full + " – " + last.full) : "Last 7 days";
+        }
+    } catch (e) {}
+}
+
 function updateFocusTimerDisplay() {
     const secs = Math.max(0, Number(_focusSecondsLeft) || 0);
     const m = Math.floor(secs / 60);
@@ -7719,6 +8743,11 @@ function updateFocusTimerDisplay() {
         if (el) el.textContent = startText;
     });
     try {
+        const phaseEl = document.getElementById("music-focus-phase-text");
+        if (phaseEl) phaseEl.textContent = phaseText;
+        updateFocusRing();
+    } catch (e) {}
+    try {
         document.querySelectorAll(".music-focus-panel .focus-timer, #focus-modal .focus-timer").forEach(function (el) {
             if (el && el.textContent !== text) el.textContent = text;
         });
@@ -7736,6 +8765,9 @@ function syncFocusFromDeadline() {
         while (_focusQuestTick >= 60) {
             _focusQuestTick -= 60;
             try { if (typeof trackQuestProgress === "function") trackQuestProgress("focus", 1); } catch (e) {}
+            try { logFocusMinute(); } catch (e) {}
+            try { renderFocusStats(); } catch (e) {}
+            try { saveData(); } catch (e) {}
         }
     }
 }
@@ -8201,6 +9233,26 @@ function removeTodo(id) {
     renderTodos();
 }
 
+function renderTodoStats(todos) {
+    const list = Array.isArray(todos) ? todos : (data.todos || []);
+    const done = list.filter(t => t.completed).length;
+    const active = list.filter(t => !t.completed).length;
+    const todayIso = isoDate();
+    const overdue = list.filter(t => {
+        if (t.completed || !t.dueDate) return false;
+        const due = String(t.dueDate).slice(0, 10);
+        return due < todayIso;
+    }).length;
+    const set = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(value);
+    };
+    set("todo-stat-total", list.length);
+    set("todo-stat-active", active);
+    set("todo-stat-overdue", overdue);
+    set("todo-stat-done", done);
+}
+
 function renderTodos() {
     const list = document.getElementById("todo-list");
     const todos = data.todos || [];
@@ -8230,6 +9282,7 @@ function renderTodos() {
             bang.remove();
         }
     }
+    renderTodoStats(todos);
     if (!list) return;
     if (todos.length === 0) {
         list.innerHTML = `<li class="todo-empty">No lasting to-dos yet. Add one below!</li>`;
@@ -8330,29 +9383,65 @@ function renderTimeline() {
     }
 
     const dayTasks = data.schedules[day] || [];
+
+    /* ONE clean column. When two blocks overlap in time the later one is
+       pushed DOWN below the first one instead of being split into a second
+       column - a side-by-side split looked like two different schedules and
+       was impossible to read. */
+    const laneItems = [];
     dayTasks.forEach((task, realIdx) => {
         if (task.isSleep) return;
         const s = timeToMinutes(task.start);
         const e = timeToMinutes(task.end);
         let dur = e > s ? e - s : (e + 1440 - s);
         if (dur <= 0) return;
+        laneItems.push({ task, realIdx, s, e: s + dur, dur });
+    });
+    laneItems.sort((a, b) => (a.s - b.s) || (a.e - b.e));
+
+    const GAP_MIN = 3;                       /* small breathing room */
+    let cursor = -1;
+    let lowest = 24 * 60;
+    laneItems.forEach(item => {
+        const top = Math.max(item.s, cursor);
+        item.top = top;
+        item.height = item.dur;
+        cursor = top + item.dur + GAP_MIN;
+        lowest = Math.max(lowest, cursor);
+    });
+    /* The track grows if the cascade runs past midnight. */
+    const trackHeight = Math.max(24 * 64, Math.ceil((lowest + 10) * PX_PER_MIN));
+    track.style.height = trackHeight + "px";
+    gutter.style.height = trackHeight + "px";
+
+    laneItems.forEach(item => {
+        const task = item.task;
+        const realIdx = item.realIdx;
+        const s = item.s;
 
         const block = document.createElement("div");
         block.className = "tl-vblock" + (task.completed ? " tl-done" : "") + (isTaskActive(task) ? " tl-active" : "");
-        block.style.top = (s * PX_PER_MIN) + "px";
-        block.style.height = Math.max(dur * PX_PER_MIN, 28) + "px";
-        block.title = `${task.start}-${task.end}: ${task.task || "Untitled"}`;
+        block.style.top = (item.top * PX_PER_MIN) + "px";
+        block.style.height = Math.max(item.height * PX_PER_MIN, 26) + "px";
+        block.style.left = "8px";
+        block.style.right = "8px";
+        block.title = `${task.start} - ${task.end}: ${task.task || "Untitled"} (click for details)`;
+        const safeName = String(task.task || "Untitled").replace(/</g, "<").replace(/>/g, ">");
         block.innerHTML = `
             <div class="tl-vhandle tl-vhandle-top" data-mode="resize-start"></div>
             <div class="tl-vlabel">
-                <strong>${task.start}-${task.end}</strong>
-                <span>${task.task || "Untitled"}</span>
+                <strong>${task.start} - ${task.end}</strong>
+                <span class="tl-vname">${safeName}</span>
             </div>
             <div class="tl-vhandle tl-vhandle-bot" data-mode="resize-end"></div>
         `;
 
+        let dragStart = null;
+        let dragMoved = false;
         block.addEventListener("mousedown", e => {
             if (e.button !== 0) return;
+            dragStart = { x: e.clientX, y: e.clientY };
+            dragMoved = false;
             e.preventDefault();
             const mode = e.target.dataset.mode || "move";
             const endMin = timeToMinutes(task.end);
@@ -8369,6 +9458,21 @@ function renderTimeline() {
             block.classList.add("tl-dragging");
             document.addEventListener("mousemove", onTimelineDrag);
             document.addEventListener("mouseup", onTimelineDrop);
+        });
+
+        /* A click (without dragging) opens the block details - exactly like
+           the blocks on the home page. */
+        block.addEventListener("click", (e) => {
+            if (e.target && e.target.dataset && e.target.dataset.mode) return;
+            if (dragMoved) return;
+            const current = (data.schedules[DAYS[data.currentDay]] || [])[realIdx];
+            if (!current || current.isSleep) return;
+            if (typeof openBlockDetail === "function") openBlockDetail(current, realIdx);
+        });
+
+        block.addEventListener("mousemove", (e) => {
+            if (!dragStart) return;
+            if (Math.abs(e.clientY - dragStart.y) > 4 || Math.abs(e.clientX - dragStart.x) > 4) dragMoved = true;
         });
 
         track.appendChild(block);
@@ -8654,7 +9758,7 @@ let _calEditId = null;
 function openCalendarPage() {
     const page = document.getElementById("calendar-page");
     if (!page) return;
-    page.classList.remove("hidden");
+    setAppScreenState("calendar-page", true);
     const now = new Date();
     _calYear = now.getFullYear();
     _calMonth = now.getMonth();
@@ -8674,7 +9778,16 @@ function openCalendarPage() {
 
 function closeCalendarPage() {
     const page = document.getElementById("calendar-page");
-    if (page) page.classList.add("hidden");
+    if (!page) return;
+    /* The event/yearly editors belong to the calendar: close them with it so
+       they can never reappear on top of the main screen. */
+    closeAppModalOverlays();
+    setAppScreenState("calendar-page", false);
+    // Restore to current day when closing
+    const now = new Date();
+    _calYear = now.getFullYear();
+    _calMonth = now.getMonth();
+    _calSelected = now.toISOString().slice(0, 10);
 }
 
 function calChangeMonth(delta) {
@@ -8682,6 +9795,15 @@ function calChangeMonth(delta) {
     while (_calMonth < 0) { _calMonth += 12; _calYear--; }
     while (_calMonth > 11) { _calMonth -= 12; _calYear++; }
     renderCalendarYear();
+}
+
+function calGoToday() {
+    const now = new Date();
+    _calYear = now.getFullYear();
+    _calMonth = now.getMonth();
+    _calSelected = now.toISOString().slice(0, 10);
+    renderCalendarYear();
+    renderCalDayPanel();
 }
 
 function calChangeYear(delta) {
@@ -8766,7 +9888,9 @@ function renderCalDayPanel() {
     const events = (data.calendarEvents || []).filter(e => calEventMatchesDay(e, _calSelected))
         .sort((a,b) => (a.start || "").localeCompare(b.start || ""));
 
-    const START_H = 6, END_H = 22;
+    /* A real day: 00:00 through 23:00. The hour columns, the gridlines and
+       the event bars all share the same 24-slot scale, so nothing drifts. */
+    const START_H = 0, END_H = 24;
     const hours = [];
     for (let h = START_H; h < END_H; h++) hours.push(h);
     const rangeM = (END_H - START_H) * 60;
@@ -8818,17 +9942,24 @@ function renderCalDayPanel() {
 
     html += `<div class="cal-gantt-inner">`;
     html += `<div class="cal-gantt-hours"><span>Timeline</span>`;
-    hours.forEach(h => { html += `<span>${String(h).padStart(2,"0")}</span>`; });
+    hours.forEach(h => { html += `<span><b>${String(h).padStart(2,"0")}</b></span>`; });
     html += `</div>`;
+    /* Explicit hour lines: one element per boundary, positioned in % of the
+       track, so a line can never drift away from its hour number. */
+    let ganttLines = "";
+    for (let h = 0; h <= hours.length; h++) {
+        ganttLines += `<i class="cal-gantt-line" style="left:${((h / hours.length) * 100).toFixed(4)}%"></i>`;
+    }
     timedEv.forEach(ev => {
         const sParts = (ev.start || "09:00").split(":").map(Number);
         const eParts = (ev.end || "10:00").split(":").map(Number);
         let sM = sParts[0]*60 + (sParts[1]||0) - START_H*60;
         let eM = eParts[0]*60 + (eParts[1]||0) - START_H*60;
+        if (eM <= sM) eM += 1440;               /* event runs past midnight */
         sM = Math.max(0, Math.min(rangeM, sM));
-        eM = Math.max(sM + 15, Math.min(rangeM, eM));
+        eM = Math.max(sM + 5, Math.min(rangeM, eM));
         const leftPct = (sM / rangeM) * 100;
-        const widthPct = Math.max(3, ((eM - sM) / rangeM) * 100);
+        const widthPct = Math.max(1.1, ((eM - sM) / rangeM) * 100);
         const safeTitle = String(ev.title || "Event").replace(/</g, "&lt;").replace(/"/g, "&quot;");
         html += `<div class="cal-gantt-row cal-gantt-clickable" onclick="calOpenEditEvent('${ev.id}')">
             <div class="cal-gantt-label" title="${safeTitle}">
@@ -8840,9 +9971,8 @@ function renderCalDayPanel() {
                 </div>
             </div>
             <div class="cal-gantt-track">
-                <div class="cal-gantt-bar" style="left:${leftPct}%;width:${widthPct}%;" title="${safeTitle}: ${ev.start}-${ev.end}">
-                    <span>${ev.start}-${ev.end}</span>
-                </div>
+                ${ganttLines}
+                <div class="cal-gantt-bar" style="left:${leftPct}%;width:${widthPct}%;" title="${safeTitle}: ${ev.start}-${ev.end}"></div>
             </div>
         </div>`;
     });
@@ -9055,7 +10185,9 @@ function toggleConfettiOption() {
 
 const COSMETIC_CATALOG = [
     { id: "cosmetic_particles", name: "XP Particles", desc: "Floating particles on XP gain", rewardId: "cosmetic_particles" },
-    { id: "cosmetic_glow", name: "Block Glow", desc: "Always on, soft pulse on the active block", alwaysOn: true },
+    /* "Block Glow" used to be listed here as always-on, which made it a row
+       you could never actually switch. The glow itself stays (it is applied
+       through the cos-glow class); only the dead toggle was removed. */
     { id: "cosmetic_streakfire", name: "Streak Fire", desc: "Fire animation on long streaks", rewardId: "cosmetic_streakfire" },
     { id: "cosmetic_crate_trail", name: "Stardust Trail", desc: "Bright star cluster on completed blocks (crate only)", crateOnly: true },
     { id: "cosmetic_crate_checkmark", name: "Emerald Check", desc: "Glowing check mark on completed blocks (crate only)", crateOnly: true },
@@ -9404,56 +10536,26 @@ setTimeout(() => {
     } catch (e) {}
 }, 1500);
 
-const WIDGET_SCENES = {
-    main: {
-        label: "Main page",
+/* ---------------------------------------------------------------------------
+   WIDGET CUSTOMISER — REMOVED
+   The drag-to-reposition feature never worked reliably (it fought with the
+   app's own layout and could leave widgets floating over the UI). It has
+   been removed instead of patched. The functions below stay as safe no-ops
+   so nothing else can break, and applyWidgetLayout() repairs any widget that
+   was dragged with the old feature.
+   --------------------------------------------------------------------------- */
 
-        widgets: [
-            { id: "status-bar", name: "Top status bar (profile · calendar · XP)" },
-            { id: "main-card", name: "Main schedule card" },
-            { id: "ai-chat", name: "AI chat button" },
-            { id: "sidebar-toggle", name: "Tools sidebar button" },
-            { id: "now-playing", name: "Now playing bar" }
-        ]
-    },
-    sidebar: {
-        label: "Tools sidebar",
-        widgets: [
-            { id: "tools-sidebar", name: "Tools sidebar panel" },
-            { id: "sidebar-toggle", name: "Tools toggle button" }
-        ]
-    },
-    calendar: {
-        label: "Calendar",
-        widgets: [
-            { id: "status-bar", name: "Top status bar" },
-            { id: "calendar-left", name: "Month picker" },
-            { id: "calendar-right", name: "Day timeline panel" }
-        ]
-    },
-    music: {
-        label: "Focus & Music",
-        widgets: [
-            { id: "status-bar", name: "Top status bar" },
-            { id: "music-search", name: "Search music panel" },
-            { id: "music-library", name: "Library panel" },
-            { id: "music-focus", name: "Focus timer panel" },
-            { id: "now-playing", name: "Now playing bar" }
-        ]
-    },
-    timeline: {
-        label: "Timeline",
-        widgets: [
-            { id: "status-bar", name: "Top status bar" },
-            { id: "timeline-viz", name: "Timeline visualizer" },
-            { id: "timeline-side", name: "Blocks side list" }
-        ]
-    }
-};
+function openWidgetCustomiser() {
+    if (typeof showToast === "function") showToast("Widget customiser has been removed", "info");
+}
 
-let _widgetScene = "main";
-let _widgetDragMode = false;
-let _widgetDrag = null;
+function closeWidgetCustomiser() { /* removed */ }
+
+function setWidgetScene() { /* removed */ }
+
+function getWidgetEl(id) {
+    return document.querySelector(`[data-widget="${id}"]`);
+}
 
 function clearWidgetInlineStyles(el) {
     if (!el) return;
@@ -9470,243 +10572,36 @@ function clearWidgetInlineStyles(el) {
     el.style.transform = "";
 }
 
-function openWidgetCustomiser() {
-    if (typeof isOldManMode === "function" && isOldManMode()) { if (typeof showToast === "function") showToast("Hidden in Old man mode", "info"); return; }
-    try { closeAppCustomiser(); } catch (e) {}
-    stopWidgetDragMode(true);
-    const panel = document.getElementById("widget-customiser-panel");
-    if (!panel) return;
-    panel.classList.remove("hidden");
-    setWidgetScene(_widgetScene || "main");
-}
-
-function closeWidgetCustomiser() {
-    stopWidgetDragMode(true);
-    const panel = document.getElementById("widget-customiser-panel");
-    if (panel) panel.classList.add("hidden");
-}
-
-function setWidgetScene(scene) {
-    _widgetScene = "main";
-    document.querySelectorAll(".widget-scene-tab").forEach(btn => {
-        btn.classList.toggle("active", btn.dataset.scene === _widgetScene);
-    });
-    const hint = document.getElementById("widget-list-hint");
-    if (hint) {
-        const list = WIDGET_SCENES[_widgetScene].widgets;
-        hint.innerHTML = list.map(w => `<li>⠿ <strong>${w.name}</strong></li>`).join("");
-    }
-}
-
-function getWidgetEl(id) {
-    return document.querySelector(`[data-widget="${id}"]`);
-}
-
-function ensureWidgetFab() {
-    let fab = document.getElementById("widget-drag-fab");
-    if (fab) fab.remove();
-    fab = document.createElement("div");
-    fab.id = "widget-drag-fab";
-    fab.innerHTML =
-        `<span style="align-self:center;font-size:0.85rem;color:var(--text-color);font-weight:700;">Arranging: ${WIDGET_SCENES[_widgetScene]?.label || _widgetScene}</span>` +
-        `<button type="button" class="btn-save-final" id="widget-fab-save">✓ Save layout</button>` +
-        `<button type="button" class="btn-danger btn-sm" id="widget-fab-reset">Reset scene</button>`;
-    fab.style.cssText = "position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:2147483647;display:flex;gap:10px;padding:12px 16px;background:var(--card-bg,#1a1528);border:2px solid var(--accent-color,#6c5ce7);border-radius:14px;box-shadow:0 10px 36px rgba(0,0,0,0.55);align-items:center;pointer-events:auto;";
-    document.body.appendChild(fab);
-    document.getElementById("widget-fab-save").onclick = () => stopWidgetDragMode(false);
-    document.getElementById("widget-fab-reset").onclick = () => resetWidgetLayout();
-}
+function ensureWidgetFab() { /* removed */ }
 
 function startWidgetDragMode() {
-    _widgetDragMode = true;
-    document.body.classList.add("widget-drag-mode");
-    const st = document.getElementById("widget-drag-status");
-    if (st) st.textContent = "Drag mode ON, use Save layout when done.";
-
-    const panel = document.getElementById("widget-customiser-panel");
-    if (panel) panel.classList.add("hidden");
-
-    if (_widgetScene === "calendar" && typeof openCalendarPage === "function") openCalendarPage();
-    else if (_widgetScene === "music" && typeof openMusicPage === "function") {
-        try { openMusicPage(); } catch (e) {
-            const mp = document.getElementById("music-page");
-            if (mp) mp.classList.remove("hidden");
-        }
-    } else if (_widgetScene === "timeline" && typeof openTimelinePage === "function") openTimelinePage();
-    else if (_widgetScene === "sidebar") {
-        const sb = document.getElementById("preset-sidebar");
-        if (sb) sb.classList.add("open");
-    } else if (_widgetScene === "main") {
-        try { if (typeof closeCalendarPage === "function") closeCalendarPage(); } catch(e){}
-        try { if (typeof closeTimelinePage === "function") closeTimelinePage(); } catch(e){}
-        const mp = document.getElementById("music-page");
-        if (mp) mp.classList.add("hidden");
-    }
-
-    const scene = WIDGET_SCENES[_widgetScene];
-    (scene.widgets || []).forEach(w => {
-        const el = getWidgetEl(w.id);
-        if (!el) return;
-        el.addEventListener("pointerdown", onWidgetPointerDown);
-    });
-
-    ensureWidgetFab();
+    if (typeof showToast === "function") showToast("Widget dragging has been removed", "info");
 }
 
-function stopWidgetDragMode(quiet) {
-    _widgetDragMode = false;
-    document.body.classList.remove("widget-drag-mode");
-    const st = document.getElementById("widget-drag-status");
-    if (st) st.textContent = quiet ? "Drag mode off" : "Drag mode off, layout saved";
-    document.querySelectorAll("[data-widget]").forEach(el => {
-        el.removeEventListener("pointerdown", onWidgetPointerDown);
-        el.classList.remove("widget-dragging");
-    });
-    const fab = document.getElementById("widget-drag-fab");
-    if (fab) fab.remove();
-    _widgetDrag = null;
+function stopWidgetDragMode() { /* removed */ }
 
-    if (!quiet) {
-        try { saveData(); } catch (e) {}
-        try {
-            if (_widgetScene === "calendar" && typeof closeCalendarPage === "function") closeCalendarPage();
-            if (_widgetScene === "timeline" && typeof closeTimelinePage === "function") closeTimelinePage();
-            if (_widgetScene === "music") {
-                const mp = document.getElementById("music-page");
-                if (mp) mp.classList.add("hidden");
-            }
-            if (_widgetScene === "sidebar") {
-                const sb = document.getElementById("preset-sidebar");
-                if (sb) sb.classList.remove("open");
-            }
-        } catch (e) {}
-        const panel = document.getElementById("widget-customiser-panel");
-        if (panel) {
-            panel.classList.remove("hidden");
-            panel.style.pointerEvents = "";
-        }
-        showToast("Layout saved", "info");
-    }
-}
+function onWidgetPointerDown() { /* removed */ }
+function onWidgetPointerMove() { /* removed */ }
+function onWidgetPointerUp() { /* removed */ }
 
-function onWidgetPointerDown(e) {
-    if (!_widgetDragMode) return;
-    if (e.button !== 0) return;
-    const el = e.currentTarget;
-    if (!el || !el.dataset.widget) return;
-    e.preventDefault();
-    e.stopPropagation();
-    e.stopImmediatePropagation();
-
-    const rect = el.getBoundingClientRect();
-    el.classList.add("widget-repositioned", "widget-dragging");
-    el.style.position = "fixed";
-    el.style.left = rect.left + "px";
-    el.style.top = rect.top + "px";
-    el.style.width = rect.width + "px";
-    el.style.right = "auto";
-    el.style.bottom = "auto";
-    el.style.margin = "0";
-    el.style.zIndex = "2147483000";
-
-    _widgetDrag = {
-        el,
-        id: el.dataset.widget,
-        ox: e.clientX - rect.left,
-        oy: e.clientY - rect.top
-    };
-
-    window.addEventListener("pointermove", onWidgetPointerMove);
-    window.addEventListener("pointerup", onWidgetPointerUp, { once: true });
-}
-
-function onWidgetPointerMove(e) {
-    if (!_widgetDrag) return;
-    const { el, ox, oy } = _widgetDrag;
-    let x = e.clientX - ox;
-    let y = e.clientY - oy;
-    x = Math.max(0, Math.min(window.innerWidth - 48, x));
-    y = Math.max(0, Math.min(window.innerHeight - 48, y));
-    el.style.left = x + "px";
-    el.style.top = y + "px";
-}
-
-function onWidgetPointerUp() {
-    window.removeEventListener("pointermove", onWidgetPointerMove);
-    if (!_widgetDrag) return;
-    const { el, id } = _widgetDrag;
-    el.classList.remove("widget-dragging");
-    data.widgetLayout = data.widgetLayout || {};
-    data.widgetLayout[_widgetScene] = data.widgetLayout[_widgetScene] || {};
-    data.widgetLayout[_widgetScene][id] = {
-        left: parseFloat(el.style.left) || 0,
-        top: parseFloat(el.style.top) || 0,
-        width: el.style.width || null
-    };
-    try { saveData(); } catch (e) {}
-    _widgetDrag = null;
-}
-
+/* Instead of applying a stored (now removed) drag layout, wipe it and put
+   every widget back under the app's own CSS layout. */
 function applyWidgetLayout() {
-    data.widgetLayout = data.widgetLayout || {};
-
-    let dirty = false;
-    Object.keys(data.widgetLayout).forEach(scene => {
-        const map = data.widgetLayout[scene];
-        if (!map) return;
-        ["profile-chip", "calendar-btn", "xp-pill"].forEach(bad => {
-            if (map[bad]) { delete map[bad]; dirty = true; }
-        });
-    });
-    if (dirty) { try { saveData(); } catch (e) {} }
-    ["profile-chip", "calendar-btn", "xp-pill"].forEach(id => clearWidgetInlineStyles(getWidgetEl(id)));
-
-    document.querySelectorAll("[data-widget].widget-repositioned").forEach(el => {
-        const id = el.dataset.widget;
-        let kept = false;
-        Object.keys(data.widgetLayout).forEach(scene => {
-            if (data.widgetLayout[scene] && data.widgetLayout[scene][id]) kept = true;
-        });
-        if (!kept) clearWidgetInlineStyles(el);
-    });
-    Object.keys(data.widgetLayout).forEach(scene => {
-        const map = data.widgetLayout[scene] || {};
-        Object.keys(map).forEach(id => {
-
-            if (["profile-chip", "calendar-btn", "xp-pill"].includes(id)) return;
-            const el = getWidgetEl(id);
-            const pos = map[id];
-            if (!el || !pos) return;
-            el.classList.add("widget-repositioned");
-            el.style.position = "fixed";
-            el.style.left = (pos.left || 0) + "px";
-            el.style.top = (pos.top || 0) + "px";
-            el.style.right = "auto";
-            el.style.bottom = "auto";
-            el.style.margin = "0";
-            if (pos.width) el.style.width = pos.width;
-        });
-    });
+    try {
+        const hadLayout = data.widgetLayout && Object.keys(data.widgetLayout).length > 0;
+        document.querySelectorAll("[data-widget]").forEach(clearWidgetInlineStyles);
+        document.body.classList.remove("widget-drag-mode");
+        const fab = document.getElementById("widget-drag-fab");
+        if (fab) fab.remove();
+        if (hadLayout) {
+            data.widgetLayout = {};
+            try { saveData(); } catch (e) {}
+        }
+    } catch (e) {}
 }
 
-function resetWidgetLayout() {
-    data.widgetLayout = data.widgetLayout || {};
-    const map = data.widgetLayout[_widgetScene] || {};
-    Object.keys(map).forEach(id => clearWidgetInlineStyles(getWidgetEl(id)));
-
-    ["profile-chip", "calendar-btn", "xp-pill", "status-bar", "main-card", "ai-chat", "sidebar-toggle", "now-playing"]
-        .forEach(id => clearWidgetInlineStyles(getWidgetEl(id)));
-    data.widgetLayout[_widgetScene] = {};
-    try { saveData(); } catch (e) {}
-    showToast("Scene layout reset", "info");
-}
-
-function resetAllWidgetLayouts() {
-    data.widgetLayout = {};
-    document.querySelectorAll("[data-widget]").forEach(clearWidgetInlineStyles);
-    try { saveData(); } catch (e) {}
-    showToast("All UI layouts reset", "info");
-}
+function resetWidgetLayout() { applyWidgetLayout(); }
+function resetAllWidgetLayouts() { applyWidgetLayout(); }
 
 (function patchFinishAuthWidgets() {
     const prev = window.finishAuth;
@@ -9861,6 +10756,7 @@ const CRATE_TIERS = [
     {
         id: "standard",
         name: "Standard Crate",
+        icon: "📦",
         keys: 1,
         desc: "Classic odds, common through mythical",
         minRarity: null,
@@ -9870,6 +10766,7 @@ const CRATE_TIERS = [
     {
         id: "vip",
         name: "VIP Crate",
+        icon: "💎",
         keys: 3,
         desc: "Better odds on higher tiers",
         minRarity: null,
@@ -9879,6 +10776,7 @@ const CRATE_TIERS = [
     {
         id: "deluxe",
         name: "Deluxe Crate",
+        icon: "🎁",
         keys: 7,
         desc: "Uncommon or above only",
         minRarity: "uncommon",
@@ -9888,6 +10786,7 @@ const CRATE_TIERS = [
     {
         id: "elite",
         name: "Elite Crate",
+        icon: "👑",
         keys: 10,
         desc: "Rare or above only",
         minRarity: "rare",
@@ -9897,6 +10796,7 @@ const CRATE_TIERS = [
     {
         id: "mythic_vault",
         name: "Mythic Vault",
+        icon: "🔮",
         keys: 15,
         desc: "Guaranteed Legendary+",
         minRarity: "legendary",
@@ -10092,6 +10992,7 @@ function renderCrateTierCards() {
         return `<button type="button" class="crate-tier-card ${can ? "" : "disabled"}" style="--tier-accent:${t.accent}"
             ${can ? `onclick="openCrateTier('${t.id}')"` : "disabled"}
             title="${t.desc}">
+            <span class="crate-tier-icon" aria-hidden="true">${t.icon}</span>
             <div class="crate-tier-name">${t.name}</div>
             <div class="crate-tier-cost">🔑 ${t.keys} keys</div>
             <div class="crate-tier-desc">${t.desc}</div>
@@ -10106,7 +11007,7 @@ function openCratesPage() {
     ensureCrateData();
     const page = document.getElementById("crates-page");
     if (!page) return;
-    page.classList.remove("hidden");
+    setAppScreenState("crates-page", true);
     updateCrateKeysBadge();
     renderCrateHistory();
     const overlay = document.getElementById("crate-spin-overlay");
@@ -10114,8 +11015,7 @@ function openCratesPage() {
 }
 
 function closeCratesPage() {
-    const page = document.getElementById("crates-page");
-    if (page) page.classList.add("hidden");
+    setAppScreenState("crates-page", false);
 }
 
 function openBoostersPage() {
@@ -10124,13 +11024,12 @@ function openBoostersPage() {
     pruneBoosters();
     const page = document.getElementById("boosters-page");
     if (!page) return;
-    page.classList.remove("hidden");
+    setAppScreenState("boosters-page", true);
     renderBoostersPage();
 }
 
 function closeBoostersPage() {
-    const page = document.getElementById("boosters-page");
-    if (page) page.classList.add("hidden");
+    setAppScreenState("boosters-page", false);
 }
 
 function rarityColor(r) {
@@ -10162,7 +11061,8 @@ function crateTileHtml(rarity, loot) {
             <span class="deco-star">✦</span><span class="deco-ring"></span><span class="deco-star">✦</span>
         </span>`;
     }
-    return `<div class="crate-tile rarity-${rarity}" style="border-color:${rarityColor(rarity)}">
+    const edge = rarityColor(rarity);
+    return `<div class="crate-tile rarity-${rarity}" style="border-color:${edge};--tile-edge:${edge}">
         ${deco}
         <span class="crate-tile-rarity">${sub}</span>
         <span class="crate-tile-reward">${label}</span>
@@ -10208,6 +11108,54 @@ function openCrateTier(tierId) {
 }
 window.openCrateTier = openCrateTier;
 
+/* A short "tick" for the crate reel: one click per item that passes the
+   arrow. The pitch rises slightly with the speed of the reel. */
+function playReelTick(speedFactor) {
+    try {
+        if (data && data.sfxEnabled === false) return;
+        const ctx = typeof getMomentoAudioCtx === "function" ? getMomentoAudioCtx() : null;
+        if (!ctx) return;
+        if (ctx.state === "suspended" && ctx.resume) { try { ctx.resume(); } catch (e) {} }
+        const now = ctx.currentTime;
+        const speed = Math.max(0.08, Math.min(1, Number(speedFactor) || 0.4));
+
+        /* Wooden click: a short filtered noise burst plus a tiny high tone. */
+        const dur = 0.035 + speed * 0.02;
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.0001, now);
+        gain.gain.exponentialRampToValueAtTime(0.12 + speed * 0.10, now + 0.004);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        gain.connect(ctx.destination);
+
+        const osc = ctx.createOscillator();
+        osc.type = "square";
+        osc.frequency.setValueAtTime(420 + speed * 380, now);
+        osc.frequency.exponentialRampToValueAtTime(180 + speed * 140, now + dur);
+        const oscGain = ctx.createGain();
+        oscGain.gain.value = 0.5;
+        osc.connect(oscGain).connect(gain);
+        osc.start(now);
+        osc.stop(now + dur + 0.02);
+
+        const len = Math.floor(ctx.sampleRate * dur);
+        const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+        const dataBuf = buffer.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+            dataBuf[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+        }
+        const noise = ctx.createBufferSource();
+        noise.buffer = buffer;
+        const bp = ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.value = 1500 + speed * 1400;
+        bp.Q.value = 1.1;
+        const nGain = ctx.createGain();
+        nGain.gain.value = 0.55;
+        noise.connect(bp).connect(nGain).connect(gain);
+        noise.start(now);
+    } catch (e) {}
+}
+
 function spinCrateReel(targetRarity, targetLoot, weights, done) {
     const overlay = document.getElementById("crate-spin-overlay");
     if (overlay) {
@@ -10226,7 +11174,6 @@ function spinCrateReel(targetRarity, targetLoot, weights, done) {
     void reel.offsetWidth;
 
     const TILE_COUNT_BEFORE = 52;
-    const TILE_W = 168;
     const tiles = [];
     for (let i = 0; i < TILE_COUNT_BEFORE; i++) {
         tiles.push(randomLootPreview(weights));
@@ -10239,14 +11186,49 @@ function spinCrateReel(targetRarity, targetLoot, weights, done) {
     reel.style.transform = "translateX(0)";
     void reel.offsetWidth;
 
+    /* Measure the REAL tile pitch from the DOM. The stylesheet gives the
+       overlay tiles their own width and a gap, so the old hard-coded 168px
+       landed the reel on the wrong item. */
+    const firstTile = reel.querySelector(".crate-tile");
+    const secondTile = firstTile && firstTile.nextElementSibling;
+    const TILE_W = firstTile ? firstTile.getBoundingClientRect().width : 130;
+    const GAP = (firstTile && secondTile)
+        ? Math.max(0, secondTile.getBoundingClientRect().left - firstTile.getBoundingClientRect().right)
+        : 0;
+    const PITCH = Math.max(1, TILE_W + GAP);
+
     const targetIndex = TILE_COUNT_BEFORE;
     const windowEl = reel.parentElement;
     const parentW = (windowEl && windowEl.clientWidth) || 560;
-    const finalOffset = targetIndex * TILE_W - (parentW / 2) + TILE_W / 2;
+    const finalOffset = targetIndex * PITCH - (parentW / 2) + TILE_W / 2;
 
     const HOLD_MS = 1250;
     const PULL_MS = 720;
     const SPIN_MS = 6200;
+
+    /* Tick sound: follow the reel and click whenever a new item passes the
+       arrow. The click gets softer as the reel slows down. */
+    let lastTickIndex = null;
+    let lastTickTime = 0;
+    let tickFrame = 0;
+    const stopTicks = () => { if (tickFrame) cancelAnimationFrame(tickFrame); tickFrame = 0; };
+    const runTicks = () => {
+        tickFrame = requestAnimationFrame(() => {
+            const m = new DOMMatrixReadOnly(getComputedStyle(reel).transform);
+            const x = m.m41;
+            const idx = Math.round(((-x + parentW / 2 - TILE_W / 2)) / PITCH);
+            if (idx !== lastTickIndex) {
+                const now = performance.now();
+                const dt = lastTickTime ? now - lastTickTime : 120;
+                lastTickTime = now;
+                lastTickIndex = idx;
+                /* Fast = short gap and a higher click. */
+                playReelTick(Math.max(0.1, Math.min(1, 110 / Math.max(24, dt))));
+            }
+            if (overlay && !overlay.classList.contains("hidden")) runTicks();
+            else stopTicks();
+        });
+    };
 
     setTimeout(() => {
 
@@ -10257,7 +11239,9 @@ function spinCrateReel(targetRarity, targetLoot, weights, done) {
         setTimeout(() => {
             reel.style.transition = `transform ${SPIN_MS}ms cubic-bezier(0.05, 0.9, 0.08, 1)`;
             reel.style.transform = `translateX(${-finalOffset}px)`;
+            runTicks();
             setTimeout(() => {
+                stopTicks();
                 done && done();
             }, SPIN_MS + 150);
         }, PULL_MS + 40);
@@ -10559,7 +11543,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "9.5.0";
+const CHANGELOG_VERSION = "10.0.0";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -10570,15 +11554,29 @@ const DEFAULT_DEVICE_CONFIG = {
     showedCL8_0: false,
     showedCL8_1: false,
     showedCL9_0: false,
+    showedCL10_0: false,
     changelogVersionShown: null
 };
 
 let _deviceConfig = null;
 let _deviceConfigReady = false;
 
+/* The API always lives on the same host the page was served from. That way
+   the app works on localhost, on the LAN and behind a tunnel/hosting URL -
+   a hardcoded 127.0.0.1 would point at the VISITOR's own machine. */
+function sameOriginApiBase() {
+    try {
+        if (typeof location !== "undefined" && location.origin &&
+            (location.protocol === "http:" || location.protocol === "https:")) {
+            return location.origin;
+        }
+    } catch (e) {}
+    return "";
+}
+
 function deviceConfigApiBase() {
     try {
-        return localStorage.getItem("MOMENTO_MUSIC_API") || "http://127.0.0.1:8787";
+        return sameOriginApiBase() || localStorage.getItem("MOMENTO_MUSIC_API") || "http://127.0.0.1:8787";
     } catch (e) {
         return "http://127.0.0.1:8787";
     }
@@ -10845,6 +11843,15 @@ const CHANGELOG_9_4_2 = [
     "XP is recorded with the day it was earned, so revocation uses the real calendar date"
 ];
 
+const CHANGELOG_10_0_0 = [
+    "Complete visual overhaul: emojis replaced with Google Material Symbols icons, redesigned UI throughout",
+    "Redesigned to-dos, focus timer, and settings pages",
+    "Added undo feature (Ctrl+Z) for destructive actions",
+    "Added AI memory feature (personal AI remembers your chat within a session)",
+    "Added weekly recurring preset mode (auto-applies your preset each new week)",
+    "Bug fixes and stability improvements"
+];
+
 const CHANGELOG_9_4_1 = [
     "Data restore points in Settings, per account, under Momento/backup",
     "Completed blocks stay checked; applying a week no longer removes XP",
@@ -10914,7 +11921,9 @@ async function closeTutorial(completed) {
     
     try {
         const cfg = _deviceConfig || {};
-        if (String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION)) {
+        // Only show changelog if user is signed in (has currentUser)
+        const isSignedIn = typeof currentUser !== "undefined" && currentUser;
+        if (isSignedIn && String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION)) {
             openChangelog();
         } else {
             setTimeout(() => { try { maybeShowPersonalization(); } catch (e) {} }, 400);
@@ -10929,6 +11938,7 @@ function openChangelog() {
     if (title) title.textContent = "Momento " + CHANGELOG_VERSION;
     if (body) {
         const cl = [
+            typeof CHANGELOG_10_0_0 !== "undefined" ? CHANGELOG_10_0_0 : null,
             typeof CHANGELOG_9_4_2 !== "undefined" ? CHANGELOG_9_4_2 : null,
             typeof CHANGELOG_9_4_1 !== "undefined" ? CHANGELOG_9_4_1 : null,
             typeof CHANGELOG_9_4_0 !== "undefined" ? CHANGELOG_9_4_0 : null,
@@ -10963,6 +11973,7 @@ async function closeChangelog() {
         showedCL8_0: true,
         showedCL8_1: true,
         showedCL9_4_2: true,
+        showedCL10_0: true,
         changelogVersionShown: CHANGELOG_VERSION
     };
     await saveDeviceConfig(patch);
@@ -11442,24 +12453,162 @@ window.addEventListener("online", () => {
 });
 
 const APP_SETTINGS_KEY = "MOMENTO_APP_SETTINGS";
-const DEFAULT_SYSTEM_PROMPT = `You are Momento's in-app assistant (weekly time-block planner with XP, ranks, crates, themes, todos, calendar, focus).
-Speak like a helpful product guide. NEVER list internal function names, action ids, or JSON schemas to the user.
-When the user asks you to DO something in the app, end your reply with ONE silent JSON line the UI will strip (user must not see it), for example:
-{"momento_action":"open_crates","args":{}}
-{"momento_action":"open_todos","args":{}}
-{"momento_action":"open_calendar","args":{}}
-{"momento_action":"open_customiser","args":{}}
-{"momento_action":"open_settings","args":{}}
-{"momento_action":"goto_today","args":{}}
-{"momento_action":"goto_day","args":{"day":"monday"}}
-{"momento_action":"add_todo","args":{"text":"...","due":"YYYY-MM-DD"}}
-{"momento_action":"add_block","args":{"day":"Monday","task":"Study","start":"16:00","end":"17:30"}}
-{"momento_action":"remove_block","args":{"day":"Monday","task":"Gym"}}
-{"momento_action":"check_block","args":{"day":"Monday","task":"Homework"}}
-{"momento_action":"set_theme","args":{"theme":"..."}}
-{"momento_action":"start_week_builder","args":{}}
-Only emit that JSON when you are actually performing an action. If a limit blocks it, say so in plain language, never invent success.
-Reply in clear markdown.`;
+
+/* ---------------------------------------------------------------------------
+   THE ASSISTANT'S CAPABILITY CATALOGUE
+   One source of truth: the system prompt, the "help" answer and the personal
+   model's briefing are all generated from this list, so a command can never
+   be missing from one of them.
+   --------------------------------------------------------------------------- */
+const AI_CAPABILITIES = [
+    {
+        group: "Your schedule",
+        items: [
+            { say: "show my schedule", does: "lists every time block of the day you are looking at" },
+            { say: "what's next", does: "shows what is running now and what comes after it" },
+            { say: "add Gym from 07:00 to 08:00", does: "adds a time block (add a day with: add Gym on Friday 07:00 to 08:00)" },
+            { say: "delete Gym  /  delete task 3", does: "removes a block by its name or by its number in the list" },
+            { say: "check Homework", does: "ticks a block off and awards its XP" },
+            { say: "clear day  /  wipe Monday", does: "empties one day" },
+            { say: "clear week", does: "empties the whole week" },
+            { say: "flex my day  /  reshape today", does: "Day Flex - refits the remaining blocks around the fixed ones" },
+            { say: "open timeline", does: "the 24-hour timeline view (unlocks at Amateur 3)" }
+        ]
+    },
+    {
+        group: "Planning a week",
+        items: [
+            { say: "generate study week  /  build me a fitness week", does: "starts the week builder and drafts a full week" },
+            { say: "regenerate  /  redo", does: "rebuilds the last generated week with a new arrangement" },
+            { say: "save preset Exam Week", does: "stores the current week as a reusable preset" },
+            { say: "apply Study Week", does: "applies a preset to today and the rest of the week" },
+            { say: "apply Study Week to Friday", does: "applies a preset to one specific day" },
+            { say: "list presets", does: "lists every preset you have" },
+            { say: "delete preset Study Week", does: "removes a preset you made" },
+            { say: "repeat Study Week every week", does: "turns a preset into a recurring weekly routine" }
+        ]
+    },
+    {
+        group: "To-dos",
+        items: [
+            { say: "open todo list", does: "opens the to-do drawer" },
+            { say: "add to-do buy milk tomorrow", does: "creates a to-do (say a date, or 'today'/'tomorrow')" },
+            { say: "finish buy milk", does: "marks a to-do as done" }
+        ]
+    },
+    {
+        group: "Calendar & events",
+        items: [
+            { say: "open calendar", does: "opens the full-year calendar with the day timeline" },
+            { say: "go to today", does: "jumps back to the current day" },
+            { say: "go to Friday", does: "switches the day you are viewing" },
+            { say: "add event Dentist on 2026-12-18 15:00 to 16:00", does: "adds a calendar event" },
+            { say: "add yearly event Grandma's birthday on 03-14", does: "adds a yearly event that repeats every year" }
+        ]
+    },
+    {
+        group: "Rewards & progression",
+        items: [
+            { say: "open progress  /  show rewards", does: "opens XP, rank, streak and the reward ladder" },
+            { say: "how much XP do I have", does: "answers with your XP, rank and streak" },
+            { say: "open crates", does: "opens the crate shop - spin with your keys" },
+            { say: "open boosters", does: "opens XP boosters" },
+            { say: "open the VIP crate", does: "opens one specific crate tier" },
+            { say: "mute  /  unmute", does: "turns the sound effects on or off" }
+        ]
+    },
+    {
+        group: "Focus, music & insights",
+        items: [
+            { say: "open focus mode  /  open music", does: "opens focus & music" },
+            { say: "open analyser", does: "the week analyser - focus time, trends and day chips (unlocks at Amateur 3)" },
+            { say: "open review  /  weekly review", does: "opens the weekly review" }
+        ]
+    },
+    {
+        group: "App & settings",
+        items: [
+            { say: "open customiser", does: "themes, clock styles, cosmetics and sounds" },
+            { say: "change theme to cyan", does: "switches your theme (some unlock as you rank up)" },
+            { say: "open settings", does: "opens the settings panel" },
+            { say: "open tools", does: "opens the Tools sidebar with presets and analytics" }
+        ]
+    },
+    {
+        group: "Just chatting",
+        items: [
+            { say: "help", does: "prints this whole command list" },
+            { say: "who are you  /  tour", does: "explains what Momento is and what it can do" },
+            { say: "how are you / tell me a joke / motivate me", does: "normal conversation - it steers back to Momento" }
+        ]
+    }
+];
+
+function buildCapabilityReference() {
+    const lines = ["EVERY COMMAND YOU UNDERSTAND (use these phrasings, they are the ones that work):"];
+    AI_CAPABILITIES.forEach(group => {
+        lines.push("");
+        lines.push("### " + group.group);
+        group.items.forEach(item => {
+            lines.push('- "' + item.say + '" - ' + item.does);
+        });
+    });
+    return lines.join("\n");
+}
+
+function buildFullHelp() {
+    const lines = ["**Everything I can do for you in Momento:**"];
+    AI_CAPABILITIES.forEach(group => {
+        lines.push("");
+        lines.push("**" + group.group + "**");
+        group.items.forEach(item => lines.push("- `" + item.say + "` - " + item.does));
+    });
+    lines.push("");
+    lines.push("Just type any of them in plain words - I do the rest.");
+    return lines.join("\n");
+}
+
+const AI_ACTION_RULES = `HOW TO ACT IN THE APP
+When the user asks you to DO something, end your reply with ONE silent JSON line that the UI strips before the user sees it. Never mention it.
+Format: {"momento_action":"<action>","args":{...}}
+Available actions and their arguments:
+- {"momento_action":"open_crates","args":{}}
+- {"momento_action":"close_crates","args":{}}
+- {"momento_action":"open_crate_tier","args":{"tier":"<tier id>"}}
+- {"momento_action":"open_boosters","args":{}}
+- {"momento_action":"open_calendar","args":{}}
+- {"momento_action":"close_calendar","args":{}}
+- {"momento_action":"open_todos","args":{}}
+- {"momento_action":"open_timeline","args":{}}
+- {"momento_action":"open_analytics","args":{}}
+- {"momento_action":"open_progress","args":{}}
+- {"momento_action":"open_preview","args":{}}
+- {"momento_action":"open_focus","args":{}}
+- {"momento_action":"open_music","args":{}}
+- {"momento_action":"open_settings","args":{}}
+- {"momento_action":"open_customiser","args":{}}
+- {"momento_action":"open_themes","args":{}}
+- {"momento_action":"toggle_sidebar","args":{}}
+- {"momento_action":"goto_today","args":{}}
+- {"momento_action":"goto_day","args":{"day":"monday"}}
+- {"momento_action":"set_theme","args":{"theme":"cyan"}}
+- {"momento_action":"toggle_sound","args":{"on":true}}
+- {"momento_action":"day_flex","args":{}}
+- {"momento_action":"apply_preset","args":{"name":"Study Week"}}
+- {"momento_action":"add_block","args":{"day":"Monday","task":"Study","start":"16:00","end":"17:30"}}
+- {"momento_action":"remove_block","args":{"day":"Monday","task":"Gym"}}
+- {"momento_action":"check_block","args":{"day":"Monday","task":"Homework"}}
+- {"momento_action":"add_todo","args":{"text":"buy milk","due":"YYYY-MM-DD"}}
+- {"momento_action":"complete_todo","args":{"text":"buy milk"}}
+- {"momento_action":"start_week_builder","args":{}}
+- {"momento_action":"set_recurring_routine","args":{"name":"Study Week"}}
+- {"momento_action":"clear_recurring_routine","args":{}}
+Rules: never invent a result, never claim success for a locked feature, and if a limit blocks an action (to-do slots, locked rank) say so plainly. NEVER list internal function names, action ids or JSON schemas to the user. Reply in clear, friendly markdown.`;
+
+const DEFAULT_SYSTEM_PROMPT = `You are Momento's in-app assistant - a weekly time-block planner for a student/gamer, with XP, ranks, streaks, quests, crates, boosters, themes, to-dos, a calendar, focus timer and music.
+You live inside the app: you can read the user's real schedule, their XP, streak, to-dos and presets, and you can act on the app for them.
+Your voice: concise, warm, a bit playful, never preachy. Use the user's own day names and times. Keep replies short unless the user asks for detail.
+When you do not know something, say so. When a feature is locked by rank, tell them the rank they need.`;
 
 const DEFAULT_APP_SETTINGS = {
     aiMode: "online-first",
@@ -11475,6 +12624,7 @@ const DEFAULT_APP_SETTINGS = {
     personalApiModel: "",
     usePersonalForPlan: false,
     usePersonalForChat: false,
+    allowAiContext: false,
     systemPrompt: "",
     // Automatic backups
     autoBackupEnabled: false,
@@ -11517,8 +12667,132 @@ function getAppSettings() {
 function getEffectiveSystemPrompt() {
     const s = getAppSettings();
     const custom = (s.systemPrompt || "").trim();
-    return custom || DEFAULT_SYSTEM_PROMPT;
+    /* A custom prompt only replaces the personality - the command catalogue
+       and the action rules are always appended, so the AI always knows what
+       it can do inside the app. */
+    const base = custom || DEFAULT_SYSTEM_PROMPT;
+    return base + "\n\n" + buildCapabilityReference() + "\n\n" + AI_ACTION_RULES;
 }
+
+/* ---------------------------------------------------------------------------
+   AI CONVERSATION CONTEXT (opt-in)
+   When the user allows it, every message is remembered for the life of the
+   tab and sent to the AI together with the system prompt, so the assistant
+   can answer according to what was said before. The memory lives in
+   sessionStorage, which the browser (and Electron) clears when the tab or
+   window is closed - exactly "reset when the app closes".
+   --------------------------------------------------------------------------- */
+const AI_CONTEXT_KEY = "MOMENTO_AI_CONTEXT";
+const AI_CONTEXT_MAX_MESSAGES = 24;
+const AI_CONTEXT_MAX_CHARS = 8000;
+
+function aiContextAllowed() {
+    try { return !!getAppSettings().allowAiContext; } catch (e) { return false; }
+}
+
+function getAiContext() {
+    try {
+        const raw = sessionStorage.getItem(AI_CONTEXT_KEY);
+        if (!raw) return [];
+        const arr = JSON.parse(raw);
+        if (!Array.isArray(arr)) return [];
+        return arr.filter(m => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string");
+    } catch (e) { return []; }
+}
+
+function pushAiContext(role, content) {
+    if (!aiContextAllowed()) return;
+    const text = String(content == null ? "" : content).trim();
+    if (!text) return;
+    try {
+        const list = getAiContext();
+        list.push({ role: role === "user" ? "user" : "assistant", content: text.slice(0, 2000) });
+        while (list.length > AI_CONTEXT_MAX_MESSAGES) list.shift();
+        let total = list.reduce((n, m) => n + m.content.length, 0);
+        while (total > AI_CONTEXT_MAX_CHARS && list.length > 1) {
+            total -= list.shift().content.length;
+        }
+        sessionStorage.setItem(AI_CONTEXT_KEY, JSON.stringify(list));
+    } catch (e) {}
+}
+
+function clearAiContext() {
+    try { sessionStorage.removeItem(AI_CONTEXT_KEY); } catch (e) {}
+}
+
+/* The messages to send with the next request (the current user message is
+   added by the caller). */
+function getAiContextForRequest() {
+    if (!aiContextAllowed()) return [];
+    return getAiContext();
+}
+
+/* Resolve "it" / "that" / "the same" in a command by looking at what was
+   discussed earlier in this chat. */
+function resolveAiContextReference(text) {
+    try {
+        if (!aiContextAllowed()) return text;
+        const t = String(text || "");
+        if (!/\b(it|that|those|the same|them)\b/i.test(t)) return t;
+        const ctx = getAiContext();
+        for (let i = ctx.length - 1; i >= 0; i--) {
+            const m = String(ctx[i].content || "");
+            const hit = m.match(/\b(?:add|delete|remove|check)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 &'\-]{1,40})/i);
+            if (hit && hit[1] && !/^(it|that|them)$/i.test(hit[1].trim())) {
+                return t.replace(/\b(it|that|those|the same|them)\b/i, hit[1].trim());
+            }
+        }
+        return t;
+    } catch (e) { return text; }
+}
+
+/* The little "?" next to the AI-memory switch, plus its status line. */
+function updateAiContextUi() {
+    try {
+        const status = document.getElementById("ai-context-status");
+        const on = aiContextAllowed();
+        const count = on ? getAiContext().length : 0;
+        if (status) {
+            status.textContent = on
+                ? (count ? ("Memory is on · " + count + " message" + (count === 1 ? "" : "s") + " remembered in this tab.") : "Memory is on · nothing remembered yet.")
+                : "Memory is off.";
+        }
+    } catch (e) {}
+}
+
+function bindAiContextUi() {
+    try {
+        const box = document.getElementById("set-allow-ai-context");
+        if (box && !box._ctxBound) {
+            box._ctxBound = true;
+            box.addEventListener("change", () => {
+                if (!box.checked) clearAiContext();
+                updateAiContextUi();
+            });
+        }
+        document.querySelectorAll(".app-settings-help[data-help]").forEach(help => {
+            if (help._helpBound) return;
+            help._helpBound = true;
+            const show = (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                if (typeof showToast === "function") showToast(help.getAttribute("data-help") || "", "info");
+            };
+            help.addEventListener("click", show);
+            help.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") show(e); });
+        });
+    } catch (e) {}
+    updateAiContextUi();
+}
+
+try {
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", () => { bindAiContextUi(); setTimeout(bindAiContextUi, 400); });
+    } else {
+        bindAiContextUi();
+        setTimeout(bindAiContextUi, 400);
+    }
+} catch (e) {}
 
 function isPersonalModelConfigured() {
     const s = getAppSettings();
@@ -11544,6 +12818,7 @@ function readSettingsFromUi() {
         personalApiModel: ((document.getElementById("set-personal-model") || {}).value || "").trim(),
         usePersonalForPlan: !!(document.getElementById("set-personal-plan") || {}).checked,
         usePersonalForChat: !!(document.getElementById("set-personal-chat") || {}).checked,
+        allowAiContext: !!(document.getElementById("set-allow-ai-context") || {}).checked,
         autoBackupEnabled: !!(document.getElementById("set-auto-backup-enabled") || {}).checked,
         autoBackupIntervalDays: Math.max(1, Number((document.getElementById("set-auto-backup-interval") || {}).value) || 7),
         autoBackupIntervalUnit: ((document.getElementById("set-auto-backup-interval-unit") || {}).value === "weeks" || (document.getElementById("set-auto-backup-interval-unit") || {}).value === "months") ? (document.getElementById("set-auto-backup-interval-unit") || {}).value : "days",
@@ -11711,6 +12986,9 @@ function saveAppSettingsFromUi() {
         s.usePersonalForPlan = false;
         s.usePersonalForChat = false;
     }
+    /* Turning the memory off must actually forget the conversation. */
+    const wasAllowed = aiContextAllowed();
+    if (wasAllowed && !s.allowAiContext) clearAiContext();
     localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(s));
     window._appSettings = s;
     try { if (typeof data === "object" && data) data.appSettings = s; } catch (e) {}
@@ -11789,6 +13067,9 @@ function populateAppSettingsUi() {
     if (model) model.value = s.personalApiModel || "";
     if (plan) plan.checked = !!s.usePersonalForPlan;
     if (chat) chat.checked = !!s.usePersonalForChat;
+    const ctxBox = document.getElementById("set-allow-ai-context");
+    if (ctxBox) ctxBox.checked = !!s.allowAiContext;
+    updateAiContextUi();
     if (prompt) prompt.value = (s.systemPrompt && s.systemPrompt.trim()) ? s.systemPrompt : DEFAULT_SYSTEM_PROMPT;
     const vols = s.volumes || {};
     ["complete", "levelup", "down", "transition", "crate", "music"].forEach((k) => {
@@ -11858,10 +13139,10 @@ function resetSystemPromptToDefault() {
 
 function toggleAppSettings(force, skipDirtyCheck) {
     const panel = document.getElementById("app-settings-panel");
-    try { setTimeout(function(){ if (panel && !panel.classList.contains("hidden")) refreshBackupList(); }, 50); } catch (e) {}
+    try { setTimeout(function(){ if (panel && panel.classList.contains("show")) refreshBackupList(); }, 50); } catch (e) {}
     if (!panel) return;
-    const currentlyHidden = panel.classList.contains("hidden");
-    const open = force === true || (force !== false && currentlyHidden);
+    const currentlyOpen = panel.classList.contains("show");
+    const open = force === true || (force !== false && !currentlyOpen);
     if (!open && !skipDirtyCheck && _settingsDirty) {
         if (!confirm("You changed settings but did not save them. Close anyway and discard changes?")) {
             return;
@@ -11870,11 +13151,9 @@ function toggleAppSettings(force, skipDirtyCheck) {
     }
     if (open) {
         populateAppSettingsUi();
-        panel.classList.remove("hidden");
-        panel.setAttribute("aria-hidden", "false");
+        setAppScreenState("app-settings-panel", true);
     } else {
-        panel.classList.add("hidden");
-        panel.setAttribute("aria-hidden", "true");
+        setAppScreenState("app-settings-panel", false);
         
         const sp = document.getElementById("sys-prompt-editor");
         const vm = document.getElementById("volume-mixer");
@@ -11891,63 +13170,102 @@ function shouldUseLocalScheduleNlp() {
 }
 
 function initNpDrag() {
-    
     const bar = document.getElementById("now-playing-bar");
     if (!bar) return;
-    bar.style.cursor = "default";
-    bar.classList.remove("dragging");
-    return;
-    if (!bar || bar.dataset.dragBound === "1") return;
+    if (bar.dataset.dragBound === "1") return;
     bar.dataset.dragBound = "1";
-    let dragging = false, ox = 0, oy = 0;
+    bar.style.cursor = "grab";
+    bar.classList.remove("dragging");
+
+    let dragging = false, ox = 0, oy = 0, moved = false;
+
+    function pointerPos(e) {
+        if (e.touches && e.touches.length) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        if (e.changedTouches && e.changedTouches.length) return { x: e.changedTouches[0].clientX, y: e.changedTouches[0].clientY };
+        return { x: e.clientX, y: e.clientY };
+    }
+
     const onDown = (e) => {
-        if (e.target && (e.target.closest("button") || e.target.closest("input"))) return;
+        if (e.button !== undefined && e.button !== 0) return;
+        // Never start a drag from a control.
+        if (e.target && (e.target.closest("button") || e.target.closest("input") || e.target.closest("select"))) return;
         dragging = true;
+        moved = false;
         bar.classList.add("dragging");
         const rect = bar.getBoundingClientRect();
-        const cx = e.touches ? e.touches[0].clientX : e.clientX;
-        const cy = e.touches ? e.touches[0].clientY : e.clientY;
-        ox = cx - rect.left;
-        oy = cy - rect.top;
-        e.preventDefault();
+        const p = pointerPos(e);
+        ox = p.x - rect.left;
+        oy = p.y - rect.top;
+        // Pin the bar where it is so it can travel anywhere on screen.
+        // The stylesheet uses !important on left/right/bottom, so the inline
+        // values have to be important too or the bar would stretch instead.
+        // The width MUST be pinned as well: once `left` is set and `right` is
+        // `auto`, a fixed element may grow to its max-content width, which
+        // made the bar expand to fit the whole song name while dragging.
+        bar.style.setProperty("left", rect.left + "px", "important");
+        bar.style.setProperty("top", rect.top + "px", "important");
+        bar.style.setProperty("right", "auto", "important");
+        bar.style.setProperty("bottom", "auto", "important");
+        bar.style.setProperty("width", rect.width + "px", "important");
+        bar.style.setProperty("max-width", rect.width + "px", "important");
+        try { e.preventDefault(); } catch (e2) {}
     };
+
     const onMove = (e) => {
         if (!dragging) return;
-        const cx = e.touches ? e.touches[0].clientX : e.clientX;
-        const cy = e.touches ? e.touches[0].clientY : e.clientY;
-        let left = cx - ox;
-        let top = cy - oy;
+        const p = pointerPos(e);
+        let left = p.x - ox;
+        let top = p.y - oy;
         left = Math.max(0, Math.min(window.innerWidth - bar.offsetWidth, left));
         top = Math.max(0, Math.min(window.innerHeight - bar.offsetHeight, top));
-        bar.style.left = left + "px";
-        bar.style.top = top + "px";
-        bar.style.right = "auto";
-        bar.style.bottom = "auto";
+        bar.style.setProperty("left", left + "px", "important");
+        bar.style.setProperty("top", top + "px", "important");
+        moved = true;
+        try { e.preventDefault(); } catch (e2) {}
     };
+
     const onUp = () => {
         if (!dragging) return;
         dragging = false;
         bar.classList.remove("dragging");
+        if (!moved) {
+            /* A click without movement: undo the pinned width so the bar goes
+               back to its natural size. */
+            bar.style.removeProperty("width");
+            bar.style.removeProperty("max-width");
+            return;
+        }
         try {
             localStorage.setItem("MOMENTO_NP_POS", JSON.stringify({
                 left: bar.style.left,
-                top: bar.style.top
+                top: bar.style.top,
+                width: bar.style.width || null
             }));
         } catch (e) {}
     };
+
     bar.addEventListener("mousedown", onDown);
     bar.addEventListener("touchstart", onDown, { passive: false });
     window.addEventListener("mousemove", onMove);
     window.addEventListener("touchmove", onMove, { passive: false });
     window.addEventListener("mouseup", onUp);
     window.addEventListener("touchend", onUp);
+    window.addEventListener("touchcancel", onUp);
+
+    // Restore the last position the user dragged it to.
     try {
         const saved = JSON.parse(localStorage.getItem("MOMENTO_NP_POS") || "null");
         if (saved && saved.left && saved.top) {
-            bar.style.left = saved.left;
-            bar.style.top = saved.top;
-            bar.style.right = "auto";
-            bar.style.bottom = "auto";
+            bar.style.setProperty("left", saved.left, "important");
+            bar.style.setProperty("top", saved.top, "important");
+            bar.style.setProperty("right", "auto", "important");
+            bar.style.setProperty("bottom", "auto", "important");
+            /* Keep the width it had when it was dropped, otherwise the restored
+               bar would stretch to the full song name. */
+            if (saved.width) {
+                bar.style.setProperty("width", saved.width, "important");
+                bar.style.setProperty("max-width", saved.width, "important");
+            }
         }
     } catch (e) {}
 }
@@ -11981,8 +13299,13 @@ async function runDeviceOnboarding() {
         return;
     }
     if (needCl) {
-        openChangelog();
-        return;
+        const isSignedIn = typeof currentUser !== "undefined" && currentUser;
+        if (isSignedIn) {
+            openChangelog();
+            return;
+        }
+        // Not signed in yet: don't show the changelog over the sign-in screen,
+        // and DON'T mark it as shown — it should pop up after the user signs in.
     }
     setTimeout(() => { try { maybeShowPersonalization(); } catch (e) {} }, 500);
 }
@@ -12250,7 +13573,11 @@ function toggleAiFullscreen(force) {
     const on = force === true || (force !== false && !w.classList.contains("ai-chat-fullscreen"));
     if (on) {
         w.classList.add("ai-chat-fullscreen");
+        w.classList.add("ai-chat-open");
         if (win) win.classList.remove("chat-hidden");
+        if (typeof closeBackgroundModalsForPage === "function") {
+            try { closeBackgroundModalsForPage("ai-chat"); } catch (e) {}
+        }
         const btn = document.getElementById("ai-fullscreen-btn");
         if (btn) { btn.textContent = "🮱"; btn.title = "Exit full screen"; }
     } else {
@@ -12263,7 +13590,7 @@ function toggleAiFullscreen(force) {
 function closeAiChat() {
     const w = document.getElementById("ai-chat-widget");
     const win = document.getElementById("ai-chat-window");
-    if (w) w.classList.remove("ai-chat-fullscreen");
+    if (w) { w.classList.remove("ai-chat-fullscreen"); w.classList.remove("ai-chat-open"); }
     if (win) win.classList.add("chat-hidden");
     const btn = document.getElementById("ai-fullscreen-btn");
     if (btn) { btn.textContent = "⛶"; btn.title = "Full screen"; }
@@ -12309,7 +13636,9 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    var FALLBACK = "9.5.0";
+    /* Single source of truth: package.json. No version bumping here — the
+       watermark always shows the real app version. */
+    var FALLBACK = "10.0.0";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");
@@ -12352,10 +13681,12 @@ setTimeout(bindMusicBetaTooltip, 800);
         card.id = "momento-update-card";
         card.className = "update-card hidden";
         card.innerHTML =
-            '<div class="update-card-title"></div>' +
+            '<div class="update-card-inner">' +
+            '<div class="update-card-head"><span class="update-card-dot" aria-hidden="true"></span><div class="update-card-title"></div></div>' +
             '<div class="update-card-sub"></div>' +
             '<div class="update-card-bar hidden"><div></div></div>' +
-            '<div class="update-card-actions"></div>';
+            '<div class="update-card-actions"></div>' +
+            '</div>';
         document.body.appendChild(card);
         return card;
     }
@@ -13027,6 +14358,7 @@ function runDayFlex(opts) {
     if (cursor % 5 !== 0) cursor = cursor + (5 - (cursor % 5));
 
     const placed = [];
+    const couldNotPlace = [];
     const dayEnd = 21 * 60 + 30;
 
     flexible.forEach((t) => {
@@ -13040,6 +14372,7 @@ function runDayFlex(opts) {
             start = hit.end + 5;
             end = start + dur;
         }
+        // Try to fit even if past dayEnd by compacting
         if (end > dayEnd) {
             end = dayEnd;
             start = Math.max(nowM, end - dur);
@@ -13049,7 +14382,22 @@ function runDayFlex(opts) {
                 end = Math.min(dayEnd, start + dur);
             }
         }
-        if (end <= start) return;
+        // If still can't fit, try to compress duration (min 10 min)
+        let finalDur = dur;
+        if (end > dayEnd) {
+            finalDur = Math.max(10, dayEnd - Math.max(cursor, nowM));
+            end = dayEnd;
+            start = end - finalDur;
+            const hit = collides(start, end);
+            if (hit) {
+                start = hit.end + 5;
+                end = Math.min(dayEnd, start + finalDur);
+            }
+        }
+        if (end <= start || finalDur < 10) {
+            couldNotPlace.push(t.task || "Block");
+            return;
+        }
         t.start = minutesToTime(start);
         t.end = minutesToTime(end);
         t.completed = false;
@@ -13069,9 +14417,14 @@ function runDayFlex(opts) {
         if (typeof updateNextTask === "function") updateNextTask();
     } catch (e) {}
 
-    const msg = "Day Flex: reshaped " + placed.length + " block" + (placed.length === 1 ? "" : "s") + " from now, anchors kept.";
-    if (typeof showToast === "function") showToast(msg, "success");
-    return { ok: true, message: msg, count: placed.length };
+    let msg = "Day Flex: reshaped " + placed.length + " block" + (placed.length === 1 ? "" : "s") + " from now, anchors kept.";
+    if (couldNotPlace.length) {
+        msg += " Could not fit: " + couldNotPlace.join(", ");
+        if (typeof showToast === "function") showToast(msg, "warn");
+    } else {
+        if (typeof showToast === "function") showToast(msg, "success");
+    }
+    return { ok: true, message: msg, count: placed.length, skipped: couldNotPlace };
 }
 
 window.runDayFlex = runDayFlex;
@@ -13365,9 +14718,105 @@ function buildRecoveryPreview() {
     list.forEach((t) => {
         if (!t || t.isSleep || t.completed || t.skipped) return;
         if (isAnchorBlock(t)) return;
+        // Only the blocks that were actually missed need recovering.
+        if (timeToMinutes(t.end) > now) return;
         remaining.push({ task: t.task || "Block", start: t.start, end: t.end, dur: Math.max(10, timeToMinutes(t.end) - timeToMinutes(t.start)) });
     });
     return { day, remaining, now };
+}
+
+// Recovery moves the blocks you missed into free slots from now onwards.
+// It NEVER deletes a block: completed blocks, skipped blocks, fixed classes and
+// blocks still ahead of you are all kept exactly where they are.
+function applyRecoveryPlan() {
+    const dayIdx = (typeof getTodayIndex === "function") ? getTodayIndex() : data.currentDay;
+    const day = DAYS[dayIdx];
+    if (!day) return { ok: false, message: "No day." };
+    const list = Array.isArray(data.schedules[day]) ? data.schedules[day].slice() : [];
+    if (!list.length) return { ok: false, message: "Nothing scheduled today." };
+
+    const nowM = minutesNow();
+    const missed = [];
+    const keep = [];
+
+    list.forEach((t) => {
+        if (!t) return;
+        // Completed, skipped, sleep and fixed-class blocks always stay untouched.
+        if (t.completed || t.skipped || t.isSleep || isAnchorBlock(t)) { keep.push(t); return; }
+        if (timeToMinutes(t.end) <= nowM) { missed.push(Object.assign({}, t)); return; }
+        // Blocks still ahead of you keep their slot.
+        keep.push(t);
+    });
+
+    if (!missed.length) {
+        if (typeof showToast === "function") showToast("No missed blocks to recover.", "info");
+        return { ok: false, message: "No missed blocks to recover." };
+    }
+
+    // Slots already taken: fixed classes plus everything still ahead of you.
+    const occupied = keep
+        .map((t) => ({ start: timeToMinutes(t.start), end: timeToMinutes(t.end) }))
+        .filter((r) => r.end > r.start && r.end > nowM);
+
+    function hitAt(start, end) {
+        for (const o of occupied) {
+            if (start < o.end && end > o.start) return o;
+        }
+        return null;
+    }
+
+    const dayEnd = 21 * 60 + 30;
+    const placed = [];
+    let cursor = nowM;
+    if (cursor % 5 !== 0) cursor += (5 - (cursor % 5));
+
+    missed.forEach((t) => {
+        let dur = Math.max(10, timeToMinutes(t.end) - timeToMinutes(t.start));
+        let start = Math.max(cursor, nowM);
+        let end = start + dur;
+        let guard = 0;
+        while (guard++ < 40) {
+            const hit = hitAt(start, end);
+            if (!hit) break;
+            start = hit.end + 5;
+            end = start + dur;
+        }
+        // Not enough room before the end of the day -> squeeze it a little,
+        // but only if there is at least 10 minutes left. Otherwise keep the
+        // original duration and let it run past the evening.
+        const remaining = dayEnd - start;
+        if (remaining >= 10 && end > dayEnd) {
+            dur = remaining;
+            end = dayEnd;
+            start = end - dur;
+            const hit = hitAt(start, end);
+            if (hit) { start = hit.end + 5; end = Math.min(dayEnd, start + dur); }
+        }
+        // Last resort: still place it, never drop it.
+        if (end <= start) {
+            start = Math.max(cursor, nowM);
+            dur = Math.max(10, dur);
+            end = start + dur;
+        }
+        t.start = minutesToTime(start);
+        t.end = minutesToTime(end);
+        t.completed = false;
+        placed.push(t);
+        occupied.push({ start, end });
+        cursor = end + 5;
+    });
+
+    const next = keep.concat(placed);
+    next.sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
+    data.schedules[day] = next;
+    try { if (typeof saveData === "function") saveData(); } catch (e) {}
+    try {
+        if (data.currentDay !== dayIdx) data.currentDay = dayIdx;
+        if (typeof renderCurrentDay === "function") renderCurrentDay();
+        else if (typeof renderTasks === "function") renderTasks();
+        if (typeof updateNextTask === "function") updateNextTask();
+    } catch (e) {}
+    return { ok: true, count: placed.length, message: "Recovery applied" };
 }
 
 function maybeOfferRecovery() {
@@ -13403,8 +14852,12 @@ function showRecoveryModal() {
         modal.querySelector("#recovery-cancel").onclick = () => modal.classList.add("hidden");
         modal.querySelector("#recovery-apply").onclick = () => {
             modal.classList.add("hidden");
-            const r = runDayFlex({ includePastFlexible: true });
-            if (r && r.ok !== false && typeof showToast === "function") showToast("Recovery applied for the rest of today", "success");
+            const r = applyRecoveryPlan();
+            if (r && r.ok) {
+                if (typeof showToast === "function") {
+                    showToast("Recovery applied — " + r.count + " missed block(s) moved to now", "success");
+                }
+            }
             try { renderTasks(); } catch (e) {}
             refreshTodayModeUi();
         };
@@ -13477,13 +14930,142 @@ function questXpReward(kind, difficulty) {
     return Math.max(40, Math.min(420, Math.round(base * rankBand)));
 }
 
+// Chance that a quest of this type hands out crate keys instead of only XP.
+const QUEST_KEY_CHANCE = {
+    daily: { blocks: 0.40, any_block: 0.15, focus: 0.25, todos: 0.20 },
+    weekly: { blocks: 0.60, focus: 0.45, todos: 0.35 }
+};
+
+// The four quest families Momento tracks. Their colours come from the active
+// theme (see applySavedTheme) so the quests panel always matches the app.
+const QUEST_TYPES = [
+    { id: "blocks", label: "Time blocks", icon: "🗓️", color: "var(--quest-color-blocks, var(--accent-color))" },
+    { id: "focus", label: "Focus sessions", icon: "🎯", color: "var(--quest-color-focus, var(--fx-tertiary))" },
+    { id: "todos", label: "To-dos", icon: "✅", color: "var(--quest-color-todos, var(--fx-quaternary))" },
+    { id: "any_block", label: "Showing up", icon: "✨", color: "var(--quest-color-any_block, var(--fx-secondary))" }
+];
+
+// Daily quests give 1 key, weekly quests give 3 keys. Some quests give keys, most give XP only.
+function rollQuestKeyReward(kind, type) {
+    const table = QUEST_KEY_CHANCE[kind] || {};
+    const chance = typeof table[type] === "number" ? table[type] : 0.2;
+    if (Math.random() >= chance) return 0;
+    return kind === "weekly" ? 3 : 1;
+}
+
+// Track how many quests of each type were handed out and how many were claimed.
+function ensureQuestStats() {
+    if (!data.questStats || typeof data.questStats !== "object") data.questStats = {};
+    QUEST_TYPES.forEach(t => {
+        const s = data.questStats[t.id];
+        if (!s || typeof s !== "object") data.questStats[t.id] = { offered: 0, claimed: 0 };
+        else {
+            s.offered = Number(s.offered) || 0;
+            s.claimed = Number(s.claimed) || 0;
+        }
+    });
+    return data.questStats;
+}
+
+// Completion rate per quest family. Never seen a type counts as 0 so it gets pushed.
+function questTypeStats() {
+    const stats = ensureQuestStats();
+    return QUEST_TYPES.map((t) => {
+        const s = stats[t.id] || { offered: 0, claimed: 0 };
+        const rate = s.offered > 0 ? s.claimed / s.offered : 0;
+        return {
+            id: t.id,
+            label: t.label,
+            icon: t.icon,
+            color: t.color,
+            offered: s.offered,
+            claimed: s.claimed,
+            rate: Math.max(0, Math.min(1, rate)),
+            seen: s.offered > 0
+        };
+    });
+}
+
+// The families the user struggles with come first, so the next roll nudges them.
+function weakestQuestTypes() {
+    const stats = questTypeStats();
+    return stats.slice().sort((a, b) => {
+        if (a.seen !== b.seen) return a.seen ? 1 : -1;   // never seen types first
+        return a.rate - b.rate;                          // then the lowest completion rate
+    });
+}
+
+// Weighted pick: the weaker a family is, the more likely it shows up.
+// Families are also kept distinct inside one roll, so Momento never hands
+// out three variations of the same quest while neglecting the rest.
+function pickWeightedQuestTypes(pool, count, kind) {
+    const ranked = weakestQuestTypes();
+    const weightFor = (type) => {
+        const info = ranked.find(r => r.id === type);
+        if (!info) return 1;
+        if (!info.seen) return 3.2;                     // never tried -> push it
+        return 0.35 + (1 - info.rate) * 2.4;            // low completion rate -> push it
+    };
+    const pickOne = (candidates) => {
+        if (!candidates.length) return null;
+        let total = 0;
+        candidates.forEach(c => { total += weightFor(c.type); });
+        if (total <= 0) return candidates[0];
+        let roll = Math.random() * total;
+        let idx = 0;
+        for (; idx < candidates.length; idx++) {
+            roll -= weightFor(candidates[idx].type);
+            if (roll <= 0) break;
+        }
+        if (idx >= candidates.length) idx = candidates.length - 1;
+        return candidates[idx];
+    };
+
+    const chosen = [];
+    const bag = pool.slice();
+    const usedTypes = new Set();
+
+    // Pass 1 - one quest per family, starting with the families the user
+    // completes least often (never-tried families come first).
+    ranked.forEach((info) => {
+        if (chosen.length >= count) return;
+        const picked = pickOne(bag.filter(c => c.type === info.id));
+        if (!picked) return;
+        chosen.push(picked);
+        bag.splice(bag.indexOf(picked), 1);
+        usedTypes.add(picked.type);
+    });
+
+    // Pass 2 - fill any remaining slots, preferring a family we have not
+    // used yet so the daily/weekly set stays varied.
+    let guard = 0;
+    while (chosen.length < count && bag.length && guard++ < 200) {
+        const fresh = bag.filter(c => !usedTypes.has(c.type));
+        const picked = pickOne(fresh.length ? fresh : bag);
+        if (!picked) break;
+        chosen.push(picked);
+        bag.splice(bag.indexOf(picked), 1);
+        usedTypes.add(picked.type);
+    }
+    return chosen;
+}
+
 function ensureQuestsState() {
     if (!data.quests || typeof data.quests !== "object") {
         data.quests = { daily: [], weekly: [], lastDailyRoll: "", lastWeeklyRoll: "" };
     }
     if (!Array.isArray(data.quests.daily)) data.quests.daily = [];
     if (!Array.isArray(data.quests.weekly)) data.quests.weekly = [];
+    ensureQuestStats();
     rollQuestsIfNeeded();
+    // Backfill key rewards for quests that were rolled before key rewards existed.
+    let changed = false;
+    [].concat(data.quests.daily || [], data.quests.weekly || []).forEach((q) => {
+        if (!q || q.keyReward !== undefined) return;
+        q.keyReward = rollQuestKeyReward(q.kind, q.type);
+        changed = true;
+    });
+    if (changed) { try { if (typeof saveData === "function") saveData(); } catch (e) {} }
     return data.quests;
 }
 
@@ -13497,6 +15079,7 @@ function makeQuest(def) {
         target: def.target,
         progress: 0,
         xp: def.xp,
+        keyReward: def.keyReward || 0,
         expiresAt: def.expiresAt,
         claimed: false,
         difficulty: def.difficulty || 1
@@ -13506,15 +15089,15 @@ function makeQuest(def) {
 function pickDailyQuests(lv) {
     const expiresAt = endOfTodayMs();
     const pool = [
-        { type: "blocks", title: "Clear the board", desc: "Complete time blocks on today's schedule.", target: Math.min(6, 2 + Math.floor(lv / 8)), difficulty: 1 },
-        { type: "blocks", title: "Stay on track", desc: "Finish more blocks before the day ends.", target: Math.min(8, 3 + Math.floor(lv / 6)), difficulty: 2 },
-        { type: "focus", title: "Deep pocket", desc: "Log focused minutes (Focus Mode sessions count).", target: Math.min(60, 15 + Math.floor(lv / 3) * 5), difficulty: 1 },
-        { type: "focus", title: "Focus sprint", desc: "Stack real focus time today.", target: Math.min(90, 25 + Math.floor(lv / 2) * 5), difficulty: 2 },
-        { type: "todos", title: "Tick the list", desc: "Complete to-dos today.", target: Math.min(4, 1 + Math.floor(lv / 10)), difficulty: 1 },
-        { type: "any_block", title: "Show up", desc: "Complete at least one schedule block today.", target: 1, difficulty: 1 }
+        { type: "blocks", title: "Clear the board", desc: "Complete time blocks on today's schedule.", target: Math.min(6, 2 + Math.floor(lv / 8)), difficulty: 1, keyChance: 0.3 },
+        { type: "blocks", title: "Stay on track", desc: "Finish more blocks before the day ends.", target: Math.min(8, 3 + Math.floor(lv / 6)), difficulty: 2, keyChance: 0.4 },
+        { type: "focus", title: "Deep pocket", desc: "Log focused minutes (Focus Mode sessions count).", target: Math.min(60, 15 + Math.floor(lv / 3) * 5), difficulty: 1, keyChance: 0.2 },
+        { type: "focus", title: "Focus sprint", desc: "Stack real focus time today.", target: Math.min(90, 25 + Math.floor(lv / 2) * 5), difficulty: 2, keyChance: 0.3 },
+        { type: "todos", title: "Tick the list", desc: "Complete to-dos today.", target: Math.min(4, 1 + Math.floor(lv / 10)), difficulty: 1, keyChance: 0.2 },
+        { type: "any_block", title: "Show up", desc: "Complete at least one schedule block today.", target: 1, difficulty: 1, keyChance: 0.1 }
     ];
     const shuffled = pool.sort(() => Math.random() - 0.5);
-    const chosen = shuffled.slice(0, 3);
+    const chosen = pickWeightedQuestTypes(shuffled, 3, "daily");
     return chosen.map((c, i) => makeQuest({
         kind: "daily",
         type: c.type,
@@ -13522,6 +15105,7 @@ function pickDailyQuests(lv) {
         desc: c.desc,
         target: c.target,
         xp: questXpReward("daily", c.difficulty),
+        keyReward: rollQuestKeyReward("daily", c.type),
         expiresAt,
         difficulty: c.difficulty,
         id: "d_" + isoDate() + "_" + i + "_" + c.type
@@ -13531,20 +15115,22 @@ function pickDailyQuests(lv) {
 function pickWeeklyQuests(lv) {
     const expiresAt = endOfWeekMs();
     const pool = [
-        { type: "blocks", title: "Week of work", desc: "Complete schedule blocks across the week.", target: Math.min(30, 10 + Math.floor(lv / 3)), difficulty: 2 },
-        { type: "focus", title: "Focus arc", desc: "Accumulate focus minutes this week.", target: Math.min(300, 75 + lv * 8), difficulty: 2 },
-        { type: "todos", title: "List closer", desc: "Complete to-dos this week.", target: Math.min(12, 4 + Math.floor(lv / 5)), difficulty: 1 },
-        { type: "blocks", title: "Consistency grind", desc: "Push through a heavier block goal.", target: Math.min(40, 14 + Math.floor(lv / 2)), difficulty: 3 },
-        { type: "focus", title: "Marathon mind", desc: "Serious focus hours across the week.", target: Math.min(400, 120 + lv * 10), difficulty: 3 }
+        { type: "blocks", title: "Week of work", desc: "Complete schedule blocks across the week.", target: Math.min(30, 10 + Math.floor(lv / 3)), difficulty: 2, keyChance: 0.5 },
+        { type: "focus", title: "Focus arc", desc: "Accumulate focus minutes this week.", target: Math.min(300, 75 + lv * 8), difficulty: 2, keyChance: 0.4 },
+        { type: "todos", title: "List closer", desc: "Complete to-dos this week.", target: Math.min(12, 4 + Math.floor(lv / 5)), difficulty: 1, keyChance: 0.3 },
+        { type: "blocks", title: "Consistency grind", desc: "Push through a heavier block goal.", target: Math.min(40, 14 + Math.floor(lv / 2)), difficulty: 3, keyChance: 0.6 },
+        { type: "focus", title: "Marathon mind", desc: "Serious focus hours across the week.", target: Math.min(400, 120 + lv * 10), difficulty: 3, keyChance: 0.5 }
     ];
     const shuffled = pool.sort(() => Math.random() - 0.5);
-    return shuffled.slice(0, 2).map((c, i) => makeQuest({
+    const chosen = pickWeightedQuestTypes(shuffled, 2, "weekly");
+    return chosen.map((c, i) => makeQuest({
         kind: "weekly",
         type: c.type,
         title: c.title,
         desc: c.desc,
         target: c.target,
         xp: questXpReward("weekly", c.difficulty),
+        keyReward: rollQuestKeyReward("weekly", c.type),
         expiresAt,
         difficulty: c.difficulty,
         id: "w_" + isoWeekKey() + "_" + i + "_" + c.type
@@ -13562,13 +15148,27 @@ function rollQuestsIfNeeded() {
     if (String(data.quests.lastDailyRoll || "") !== today) {
         data.quests.daily = pickDailyQuests(lv);
         data.quests.lastDailyRoll = today;
+        countQuestsOffered(data.quests.daily);
         try { if (typeof saveData === "function") saveData(); } catch (e) {}
     }
     if (String(data.quests.lastWeeklyRoll || "") !== week) {
         data.quests.weekly = pickWeeklyQuests(lv);
         data.quests.lastWeeklyRoll = week;
+        countQuestsOffered(data.quests.weekly);
         try { if (typeof saveData === "function") saveData(); } catch (e) {}
     }
+}
+
+// Remember that a quest of this type was handed out.
+function countQuestsOffered(list) {
+    try {
+        const stats = ensureQuestStats();
+        (list || []).forEach((q) => {
+            if (!q || !q.type) return;
+            if (!stats[q.type]) stats[q.type] = { offered: 0, claimed: 0 };
+            stats[q.type].offered = (Number(stats[q.type].offered) || 0) + 1;
+        });
+    } catch (e) {}
 }
 
 function allActiveQuests() {
@@ -13610,12 +15210,23 @@ function claimQuest(id) {
     }
     q.claimed = true;
     let xp = Math.max(1, Math.round(q.xp || 0));
+    const keyReward = Math.max(0, Math.round(q.keyReward || 0));
+    try {
+        const stats = ensureQuestStats();
+        if (q.type) {
+            if (!stats[q.type]) stats[q.type] = { offered: 0, claimed: 0 };
+            stats[q.type].claimed = (Number(stats[q.type].claimed) || 0) + 1;
+        }
+    } catch (e) {}
     try {
         const live = questXpReward(q.kind === "weekly" ? "weekly" : "daily", q.difficulty || 1);
         xp = Math.max(xp, live);
         q.xp = xp;
     } catch (e) {}
     data.xp = (data.xp || 0) + xp;
+    if (keyReward > 0) {
+        data.crateKeys = (data.crateKeys || 0) + keyReward;
+    }
     saveData();
     try {
         const info = getLevelInfo(data.xp || 0);
@@ -13625,7 +15236,8 @@ function claimQuest(id) {
     } catch (e) {}
     updateQuestsBadge();
     renderQuestsPanelBody();
-    if (typeof showToast === "function") showToast("Quest claimed +" + xp + " XP", "success");
+    const keyMsg = keyReward > 0 ? " +" + keyReward + " 🔑" : "";
+    if (typeof showToast === "function") showToast("Quest claimed +" + xp + " XP" + keyMsg, "success");
     return true;
 }
 
@@ -13662,19 +15274,106 @@ function toggleQuestsPanel(force) {
         panel = document.createElement("div");
         panel.id = "quests-panel";
         panel.className = "quests-panel";
-        panel.innerHTML = `<div class="quests-panel-header"><span>Quests</span><button type="button" id="quests-panel-close" aria-label="Close">✕</button></div><div class="quests-panel-body" id="quests-panel-body"></div>`;
+        panel.setAttribute("role", "dialog");
+        panel.setAttribute("aria-label", "Quests");
+        panel.innerHTML = `<div class="quests-panel-scroll">
+            <div class="quests-panel-header">
+              <span class="qp-eyebrow">Daily & weekly goals</span>
+              <div class="qp-title-row">
+                <span class="qp-title">🎯 Quests</span>
+                <button type="button" id="quests-panel-close" aria-label="Close quests">✕</button>
+              </div>
+            </div>
+            <div class="qp-summary" id="qp-summary"></div>
+            <div class="qp-patterns" id="qp-patterns"></div>
+            <div class="quests-panel-body" id="quests-panel-body"></div>
+          </div>`;
         document.body.appendChild(panel);
-        panel.querySelector("#quests-panel-close").onclick = () => panel.classList.remove("show");
+        panel.querySelector("#quests-panel-close").onclick = () => closeQuestsPanel();
+        document.addEventListener("keydown", (e) => {
+            if (e.key !== "Escape") return;
+            if (panel.classList.contains("show")) closeQuestsPanel();
+            const ov = document.getElementById("quest-detail-overlay");
+            if (ov) ov.classList.remove("show");
+        });
     }
     const open = force === true ? true : force === false ? false : !panel.classList.contains("show");
-    panel.classList.toggle("show", open);
-    if (open) renderQuestsPanelBody();
+    setAppScreenState("quests-panel", open);
+    if (open) {
+        renderQuestsPanelBody();
+        const closeBtn = panel.querySelector("#quests-panel-close");
+        if (closeBtn) {
+            try { closeBtn.focus({ preventScroll: true }); } catch (e) { try { closeBtn.focus(); } catch (e2) {} }
+        }
+    }
+}
+
+function closeQuestsPanel() {
+    setAppScreenState("quests-panel", false);
+}
+
+// Headline numbers for the quests panel. These are lifetime numbers (not just
+// today's roll), so the stats stay meaningful as daily quests roll over.
+function renderQuestSummary() {
+    const box = document.getElementById("qp-summary");
+    if (!box) return;
+    const stats = questTypeStats();
+    let offered = 0, claimed = 0;
+    stats.forEach(s => { offered += s.offered; claimed += s.claimed; });
+    const rate = offered > 0 ? Math.round((claimed / offered) * 100) : 0;
+    const ready = claimableQuestCount();
+    box.innerHTML =
+        '<div class="qp-stat"><b>' + claimed + '</b><span>Claimed</span></div>' +
+        '<div class="qp-stat"><b>' + rate + '%</b><span>Finish rate</span></div>' +
+        '<div class="qp-stat"><b>' + ready + '</b><span>Ready now</span></div>';
+}
+
+// Which kinds of quests the user actually finishes, and what Momento will push next.
+function renderQuestPatterns() {
+    const box = document.getElementById("qp-patterns");
+    if (!box) return;
+    const stats = questTypeStats();
+    const seen = stats.filter(s => s.seen);
+    const strong = seen.slice().sort((a, b) => b.rate - a.rate)[0];
+    const weak = stats.slice().sort((a, b) => (a.seen ? a.rate : 2) - (b.seen ? b.rate : 2))[0];
+
+    let note;
+    if (!seen.length) {
+        note = "🧭 Finish a few quests and Momento learns what you actually complete, then pushes the rest.";
+    } else if (weak && !weak.seen) {
+        note = "🧭 You haven't tried <strong>" + weak.label + "</strong> quests yet — they're coming up next.";
+    } else if (strong && weak && strong.id !== weak.id) {
+        note = "🧭 You're strong at <strong>" + strong.label + "</strong>, so more <strong>" + weak.label + "</strong> quests are coming.";
+    } else {
+        note = "🧭 Nice balance — Momento is mixing every quest type for you.";
+    }
+
+    const rows = stats.map(s => {
+        const pct = Math.round(s.rate * 100);
+        const w = s.seen ? pct : 0;
+        const hint = s.seen
+            ? s.label + ': ' + s.claimed + ' of ' + s.offered + ' quests claimed (' + pct + '%)'
+            : s.label + ': not tried yet';
+        return '<div class="qp-pattern-row" title="' + hint + '">' +
+            '<span class="qp-pattern-icon">' + s.icon + '</span>' +
+            '<span class="qp-pattern-name">' + s.label + '</span>' +
+            '<span class="qp-pattern-track"><i style="width:' + w + '%;background:' + s.color + '"></i></span>' +
+            '<span class="qp-pattern-pct">' + (s.seen ? pct + '%' : 'new') + '</span>' +
+        '</div>';
+    }).join("");
+
+    box.innerHTML =
+        '<div class="qp-patterns-head"><span>📊 Your quest patterns</span><span class="qp-chip-soft">adapts to you</span></div>' +
+        '<div class="qp-pattern-rows">' + rows + '</div>' +
+        '<p class="qp-pattern-note">' + note + '</p>';
 }
 
 function renderQuestsPanelBody() {
     const body = document.getElementById("quests-panel-body");
     if (!body) return;
     ensureQuestsState();
+    renderQuestSummary();
+    renderQuestPatterns();
     const sections = [
         { label: "Daily", list: data.quests.daily || [] },
         { label: "Weekly", list: data.quests.weekly || [] }
@@ -13684,9 +15383,11 @@ function renderQuestsPanelBody() {
             const pct = Math.min(100, Math.round(((q.progress || 0) / Math.max(1, q.target)) * 100));
             const ready = !q.claimed && (q.progress || 0) >= q.target;
             const cls = "quest-card" + (ready ? " ready" : "") + (q.claimed ? " claimed" : "");
+            const keyIcon = q.keyReward > 0 ? ` <span class="quest-key-badge">+${q.keyReward} 🔑</span>` : "";
+            const typeMeta = (QUEST_TYPES.find(t => t.id === q.type) || { icon: "📌" });
             return `<div class="${cls}" data-quest-id="${q.id}">
               <div class="quest-card-top">
-                <div class="quest-card-title">${String(q.title || "Quest").replace(/</g, "&lt;")}</div>
+                <div class="quest-card-title">${typeMeta.icon} ${String(q.title || "Quest").replace(/</g, "&lt;")}${keyIcon}</div>
                 <div class="quest-card-xp">+${q.xp} XP</div>
               </div>
               <div class="quest-card-meta">${(q.progress || 0)}/${q.target} · ${questExpiryLabel(q)}${ready ? " · Ready to claim" : ""}${q.claimed ? " · Claimed" : ""}</div>
@@ -13717,14 +15418,16 @@ function openQuestDetail(id) {
     const pct = Math.min(100, Math.round(((q.progress || 0) / Math.max(1, q.target)) * 100));
     const ready = !q.claimed && (q.progress || 0) >= q.target;
     const unit = q.type === "focus" ? "min" : (q.type === "todos" ? "to-dos" : "blocks");
+    const keyReward = q.keyReward > 0 ? `+${q.keyReward} 🔑` : "";
     const box = ov.querySelector("#quest-detail-box");
     box.innerHTML = `
-      <h3>${String(q.title || "Quest").replace(/</g, "&lt;")}</h3>
+      <h3>${String(q.title || "Quest").replace(/</g, "&lt;")} ${keyReward}</h3>
       <div class="qd-desc">${String(q.desc || "").replace(/</g, "&lt;")}</div>
       <div class="qd-bar"><i style="width:${pct}%"></i></div>
       <div class="quest-card-meta">${q.progress || 0} / ${q.target} ${unit} (${pct}%)</div>
       <div class="qd-stats">
         <div class="qd-stat"><b>+${q.xp}</b><span>XP reward</span></div>
+        <div class="qd-stat"><b>${q.keyReward > 0 ? "+" + q.keyReward + " 🔑" : "No keys"}</b><span>Key reward</span></div>
         <div class="qd-stat"><b>${q.kind === "weekly" ? "Weekly" : "Daily"}</b><span>Quest type</span></div>
         <div class="qd-stat"><b>${questExpiryLabel(q).replace("Expires ", "")}</b><span>Expiry</span></div>
       </div>
@@ -14028,3 +15731,712 @@ async function restoreDataFromBackup(file) {
 function sanitizeAccountCheck(a) {
     return String(a || "local").toLowerCase().replace(/[^a-z0-9._-]+/g, "_").slice(0, 64) || "local";
 }
+
+/* ==========================================================================
+   GOOGLE MATERIAL SYMBOLS - replace every emoji with a real icon
+   The icon font is only applied once it has actually loaded, so the app
+   still looks right when the machine is offline.
+   ========================================================================== */
+const EMOJI_ICON_MAP = {
+    "🔒": "lock",
+    "✓": "check",
+    "📅": "calendar_month",
+    "✕": "close",
+    "📚": "menu_book",
+    "✅": "check_circle",
+    "📋": "checklist",
+    "📊": "bar_chart",
+    "🗑": "delete",
+    "❌": "cancel",
+    "🎨": "palette",
+    "🔑": "key",
+    "🎮": "sports_esports",
+    "🔥": "local_fire_department",
+    "🔔": "notifications",
+    "⛔": "block",
+    "📦": "inventory_2",
+    "⚡": "bolt",
+    "🎯": "center_focus_strong",
+    "🔁": "repeat",
+    "🏃": "directions_run",
+    "😴": "bedtime",
+    "🗓": "calendar_month",
+    "✨": "auto_awesome",
+    "⭐": "star",
+    "💾": "save",
+    "⚠": "warning",
+    "📌": "push_pin",
+    "📝": "edit_note",
+    "✦": "flare",
+    "📡": "cell_tower",
+    "🧭": "explore",
+    "⬆": "arrow_upward",
+    "⛶": "open_in_full",
+    "☁": "cloud",
+    "🍔": "lunch_dining",
+    "📭": "outbox",
+    "💪": "fitness_center",
+    "🤖": "smart_toy",
+    "🚶": "directions_walk",
+    "➕": "add",
+    "🎵": "music_note",
+    "⬇": "arrow_downward",
+    "🧩": "extension",
+    "⚙": "settings",
+    "🔕": "notifications_off",
+    "☕": "local_cafe",
+    "😌": "sentiment_satisfied",
+    "📖": "auto_stories",
+    "🔝": "trending_up",
+    "🔄": "refresh",
+    "🔍": "search",
+    "📁": "folder",
+    "♫": "music_note",
+    "🕐": "schedule",
+    "🌅": "wb_twilight",
+    "🎁": "card_giftcard",
+    "🎉": "celebration",
+    "😬": "sentiment_dissatisfied",
+    "✧": "flare",
+    "🙂": "sentiment_satisfied",
+    "📉": "trending_down",
+    "🙈": "visibility_off",
+    "👁": "visibility",
+    "🚫": "do_not_disturb",
+    "💻": "computer",
+    "🏋": "fitness_center",
+    "☀": "light_mode",
+    "🚿": "shower",
+    "🌙": "dark_mode",
+    "🍳": "skillet",
+    "🥗": "eco",
+    "🍽": "restaurant",
+    "✌": "volunteer_activism",
+    "📍": "location_on",
+    "🧹": "cleaning_services",
+    "💬": "chat",
+    "🤔": "psychology",
+    /* --- the last stragglers: media controls, arrows, crate tiers --- */
+    "▶": "play_arrow",
+    "⏸": "pause",
+    "⏭": "skip_next",
+    "◀": "arrow_back",
+    "◄": "arrow_back",
+    "‹": "chevron_left",
+    "›": "chevron_right",
+    "🌱": "eco",
+    "🌿": "forest",
+    "📈": "trending_up",
+    "➖": "remove",
+    "⏰": "timer",
+    "💎": "diamond",
+    "👑": "workspace_premium",
+    "🔮": "auto_awesome"
+};
+const EMOJI_ICON_RE = new RegExp(
+    "(" + Object.keys(EMOJI_ICON_MAP).map(function (e) {
+        return e.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }).join("|") + ")(?:\uFE0F)?",
+    "g"
+);
+
+let _materialIconsReady = false;
+
+function materialIconsAvailable() {
+    try {
+        if (!document.fonts || !document.fonts.check) return false;
+        return document.fonts.check('24px "Material Symbols Rounded"');
+    } catch (e) {
+        return false;
+    }
+}
+
+/* A web font is only downloaded once something actually USES it - and nothing
+   uses the icon font until the emoji have been converted. Without asking for
+   the font explicitly the app waited forever for a font it never requested,
+   so it stayed on plain emoji. */
+function loadMaterialFont() {
+    try {
+        if (!document.fonts || !document.fonts.load) return Promise.resolve(false);
+        return document.fonts.load('24px "Material Symbols Rounded"')
+            .then(function () { return materialIconsAvailable(); })
+            .catch(function () { return false; });
+    } catch (e) {
+        return Promise.resolve(false);
+    }
+}
+
+function makeMaterialIcon(name) {
+    const span = document.createElement("span");
+    span.className = "material-symbols-rounded";
+    span.textContent = name;
+    span.setAttribute("aria-hidden", "true");
+    return span;
+}
+
+function replaceEmojiInTextNode(node) {
+    if (!_materialIconsReady) return false;
+    if (!node || node.nodeType !== 3) return false;
+    const text = node.nodeValue;
+    if (!text) return false;
+    EMOJI_ICON_RE.lastIndex = 0;
+    if (!EMOJI_ICON_RE.test(text)) return false;
+    EMOJI_ICON_RE.lastIndex = 0;
+    if (!node.parentNode) return false;
+    const frag = document.createDocumentFragment();
+    let last = 0;
+    let m;
+    let changed = false;
+    while ((m = EMOJI_ICON_RE.exec(text)) !== null) {
+        const name = EMOJI_ICON_MAP[m[1]];
+        if (!name) continue;
+        if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+        frag.appendChild(makeMaterialIcon(name));
+        last = m.index + m[0].length;
+        changed = true;
+    }
+    if (!changed) return false;
+    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+    try { node.parentNode.replaceChild(frag, node); } catch (e) {}
+    return true;
+}
+
+function applyMaterialIcons(root) {
+    if (!_materialIconsReady) return;
+    const scope = root || document.body;
+    if (!scope) return;
+    if (scope.nodeType === 3) { replaceEmojiInTextNode(scope); return; }
+    if (scope.nodeType === 1 && scope.classList && scope.classList.contains("material-symbols-rounded")) return;
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, null);
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(replaceEmojiInTextNode);
+}
+
+function startMaterialIcons() {
+    const boot = function () {
+        /* Ask the browser for the icon font first - it is lazy and would
+           otherwise never be downloaded, because nothing uses it until the
+           emoji are converted. */
+        loadMaterialFont().then(function (loaded) {
+            _materialIconsReady = loaded || materialIconsAvailable();
+            if (!_materialIconsReady) {
+                // Not loaded yet (offline / slow font) - keep the emoji exactly
+                // as they are and keep checking: the font may land seconds later.
+                let tries = 0;
+                const retry = function () {
+                    if (++tries > 20) return;           // give up after ~20s
+                    loadMaterialFont().then(function (ok) {
+                        _materialIconsReady = ok || materialIconsAvailable();
+                        if (_materialIconsReady) {
+                            applyMaterialIcons(document.body);
+                            observeMaterialIcons();
+                            return;
+                        }
+                        setTimeout(retry, 1000);
+                    });
+                };
+                setTimeout(retry, 500);
+                return;
+            }
+            applyMaterialIcons(document.body);
+            observeMaterialIcons();
+        });
+    };
+    if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === "function") {
+        document.fonts.ready.then(boot).catch(boot);
+    } else {
+        setTimeout(boot, 600);
+    }
+}
+
+let _materialIconObserver = null;
+function observeMaterialIcons() {
+    if (_materialIconObserver || !_materialIconsReady) return;
+    try {
+        _materialIconObserver = new MutationObserver(function (mutations) {
+            if (!_materialIconsReady) return;
+            mutations.forEach(function (mut) {
+                mut.addedNodes.forEach(function (node) {
+                    if (node.nodeType === 3) replaceEmojiInTextNode(node);
+                    else if (node.nodeType === 1) applyMaterialIcons(node);
+                });
+            });
+        });
+        _materialIconObserver.observe(document.body, { childList: true, subtree: true });
+    } catch (e) {}
+}
+
+/* ---------------------------------------------------------------------------
+   EMOJI RESCUE
+   Gradient headings clip a gradient into the glyphs by setting
+   `color: transparent`. Any raw emoji that survives in such a heading (the
+   Material Symbols font is not always available) would disappear with it.
+   Those emoji are wrapped so they keep a real fill colour and a soft glow.
+   --------------------------------------------------------------------------- */
+const FX_EMOJI_RE = /(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}])*)/gu;
+const FX_EMOJI_HAS_RE = /\p{Extended_Pictographic}/u;
+
+function fxEmojiNeedsRescue(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.closest(".fx-emoji")) return false;
+    let cs;
+    try { cs = getComputedStyle(el); } catch (e) { return false; }
+    const fill = cs.webkitTextFillColor || cs.getPropertyValue("-webkit-text-fill-color") || "";
+    const color = cs.color || "";
+    const transparent = /rgba\(0,\s*0,\s*0,\s*0\)/.test(fill) || /rgba\(0,\s*0,\s*0,\s*0\)/.test(color);
+    const clip = (cs.webkitBackgroundClip || cs.backgroundClip || "") === "text";
+    return transparent || clip;
+}
+
+function rescueEmojiGlyphs(root) {
+    const scope = root || document.body;
+    if (!scope || !scope.querySelectorAll) return;
+    let walker;
+    try {
+        walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
+            acceptNode: function (node) {
+                if (!node.nodeValue || !FX_EMOJI_HAS_RE.test(node.nodeValue)) return NodeFilter.FILTER_REJECT;
+                if (!fxEmojiNeedsRescue(node.parentElement)) return NodeFilter.FILTER_REJECT;
+                return NodeFilter.FILTER_ACCEPT;
+            }
+        });
+    } catch (e) { return; }
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    nodes.forEach(function (node) {
+        const text = node.nodeValue;
+        const frag = document.createDocumentFragment();
+        let last = 0, m;
+        FX_EMOJI_RE.lastIndex = 0;
+        while ((m = FX_EMOJI_RE.exec(text)) !== null) {
+            if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+            const span = document.createElement("span");
+            span.className = "fx-emoji";
+            span.textContent = m[0];
+            frag.appendChild(span);
+            last = m.index + m[0].length;
+        }
+        if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+        try { node.parentNode.replaceChild(frag, node); } catch (e) {}
+    });
+}
+
+let _emojiObserver = null;
+let _emojiRescueScheduled = false;
+function scheduleEmojiRescue() {
+    if (_emojiRescueScheduled) return;
+    _emojiRescueScheduled = true;
+    setTimeout(function () {
+        _emojiRescueScheduled = false;
+        rescueEmojiGlyphs(document.body);
+    }, 60);
+}
+function observeEmojiGlyphs() {
+    if (_emojiObserver || !document.body) return;
+    try {
+        _emojiObserver = new MutationObserver(scheduleEmojiRescue);
+        _emojiObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    } catch (e) {}
+}
+
+/* ---------------------------------------------------------------------------
+   CUSTOM DROPDOWNS
+   The native <select> popup is drawn by the operating system and cannot be
+   styled at all, so every select is upgraded: the real <select> stays in the
+   DOM (hidden but functional) and a custom trigger + popup list takes over.
+   The select's value, options and 'change' events behave exactly as before,
+   so every existing handler keeps working untouched.
+   --------------------------------------------------------------------------- */
+
+let _fxSelectOpen = null;
+
+function fxEscapeHtml(s) {
+    /* Built by concatenation so the entity strings stay readable in source. */
+    const ENT = {
+        "&": "&" + "amp;",
+        "<": "&" + "lt;",
+        ">": "&" + "gt;",
+        '"': "&" + "quot;",
+        "'": "&" + "#39;"
+    };
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (ch) { return ENT[ch]; });
+}
+
+function enhanceSelect(sel) {
+    if (!sel || sel.dataset.fxSelect === "1") return null;
+    const parent = sel.parentNode;
+    if (!parent) return null;
+    sel.dataset.fxSelect = "1";
+
+    const wrap = document.createElement("div");
+    wrap.className = "fx-select";
+    parent.insertBefore(wrap, sel);
+    wrap.appendChild(sel);
+
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "fx-select-trigger";
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.innerHTML = `<span class="fx-select-value"></span><span class="fx-select-caret"></span>`;
+    wrap.appendChild(trigger);
+
+    /* The menu lives on <body> and is positioned fixed, so panels that clip
+       their content can never cut the popup off. */
+    const menu = document.createElement("div");
+    menu.className = "fx-select-menu";
+    menu.setAttribute("role", "listbox");
+    document.body.appendChild(menu);
+
+    const state = { sel, wrap, trigger, menu, open: false };
+    wrap._fxState = state;        /* handy hook for tests and debugging */
+
+    const currentLabel = () => {
+        const opt = sel.options[sel.selectedIndex];
+        if (opt && opt.value !== "") return opt.textContent;
+        if (opt) return opt.textContent;
+        return sel.getAttribute("data-placeholder") || "Select…";
+    };
+
+    const sync = () => {
+        const label = trigger.querySelector(".fx-select-value");
+        if (label) label.textContent = currentLabel();
+        const disabled = !!sel.disabled;
+        trigger.disabled = disabled;
+        trigger.classList.toggle("is-disabled", disabled);
+        const opts = Array.from(sel.options);
+        if (!opts.length) {
+            menu.innerHTML = `<div class="fx-select-empty">No options</div>`;
+            menu.dataset.fxSig = "";
+            return;
+        }
+        /* Only rebuild the list when the options really changed. Rebuilding it
+           while a click is being handled detaches the clicked button, and the
+           outside-click handlers then no longer see it as "inside the menu". */
+        const sig = opts.map(o => `${o.value}|${o.textContent}|${o.selected ? 1 : 0}|${o.disabled ? 1 : 0}`).join("~");
+        if (menu.dataset.fxSig === sig) {
+            /* Same options: only move the selection marker. */
+            const buttons = menu.querySelectorAll(".fx-select-option");
+            buttons.forEach((b, i) => {
+                const o = opts[i];
+                if (!o) return;
+                b.classList.toggle("is-selected", !!o.selected);
+                b.setAttribute("aria-selected", o.selected ? "true" : "false");
+            });
+            return;
+        }
+        menu.dataset.fxSig = sig;
+        menu.innerHTML = opts.map((o, i) => `
+            <button type="button"
+                    class="fx-select-option${o.selected ? " is-selected" : ""}${o.disabled ? " is-disabled" : ""}"
+                    role="option" aria-selected="${o.selected ? "true" : "false"}"
+                    data-value="${fxEscapeHtml(o.value)}" data-index="${i}">
+                <span class="fx-select-option-text">${fxEscapeHtml(o.textContent)}</span>
+                <span class="fx-select-check">✓</span>
+            </button>`).join("");
+    };
+
+    const place = () => {
+        const r = trigger.getBoundingClientRect();
+        if (!r.width) return;
+        const vw = window.innerWidth || 1264;
+        const vh = window.innerHeight || 800;
+        const margin = 10;
+        menu.style.width = r.width + "px";
+        menu.style.minWidth = Math.max(r.width, 190) + "px";
+        const mw = menu.offsetWidth || r.width;
+        const mh = menu.offsetHeight || 220;
+
+        /* Keep the popup inside the window even when the trigger sits near
+           an edge (or below the fold inside the sidebar). */
+        let left = r.left;
+        if (left + mw > vw - margin) left = vw - margin - mw;
+        if (left < margin) left = margin;
+        menu.style.left = Math.round(left) + "px";
+
+        let top = r.bottom + 8;
+        let up = false;
+        if (top + mh > vh - margin) {
+            top = r.top - mh - 10;
+            up = true;
+            if (top < margin) {
+                top = Math.max(margin, vh - margin - mh);
+                up = false;
+            }
+        }
+        menu.style.top = Math.round(top) + "px";
+        menu.classList.toggle("is-up", up);
+    };
+
+    const close = () => {
+        if (!state.open) return;
+        state.open = false;
+        menu.classList.remove("is-open");
+        trigger.setAttribute("aria-expanded", "false");
+        wrap.classList.remove("is-open");
+        if (_fxSelectOpen === state) _fxSelectOpen = null;
+        /* The pin is NOT released here: the sidebar must stay open after an
+           option was picked. It is released when the pointer leaves the
+           sidebar and its menus (see updateSidebarPin). */
+        if (state.inSidebar) {
+            try { _sidebarMenuRect = menu.getBoundingClientRect(); } catch (e) {}
+        }
+        setTimeout(() => { if (!state.open) menu.classList.remove("is-visible"); }, 160);
+    };
+
+    const open = () => {
+        if (state.open || sel.disabled) return;
+        if (_fxSelectOpen && _fxSelectOpen !== state) _fxSelectOpen.hide();
+        state.open = true;
+        _fxSelectOpen = state;
+        /* The popup lives on <body>, so moving the mouse into it would take
+           the pointer out of the Tools sidebar and make it slide away. Keep
+           the sidebar pinned open while its own menu is showing. */
+        if (sel.closest(".preset-sidebar")) {
+            state.inSidebar = true;
+            menu.dataset.fxOwner = "sidebar";
+            document.body.classList.add("fx-select-in-sidebar");
+        }
+        sync();
+        /* Only one popup may be visible at a time. */
+        document.querySelectorAll(".fx-select-menu.is-visible").forEach(m => {
+            if (m !== menu) m.classList.remove("is-visible", "is-open");
+        });
+        menu.classList.add("is-visible");
+        trigger.setAttribute("aria-expanded", "true");
+        wrap.classList.add("is-open");
+        /* measure after it is visible so the height is known */
+        requestAnimationFrame(() => {
+            place();
+            menu.classList.add("is-open");
+            if (state.inSidebar) {
+                try { _sidebarMenuRect = menu.getBoundingClientRect(); } catch (e) {}
+            }
+            updateSidebarPin();
+            const sel2 = menu.querySelector(".fx-select-option.is-selected") ||
+                         menu.querySelector(".fx-select-option");
+            if (sel2 && sel2.scrollIntoView) {
+                try { sel2.scrollIntoView({ block: "nearest" }); } catch (e) {}
+            }
+        });
+        /* The sidebar may still be sliding in, so the trigger can move after
+           the menu was placed. Re-place it once the movement has settled. */
+        setTimeout(() => {
+            if (!state.open) return;
+            place();
+            if (state.inSidebar) {
+                try { _sidebarMenuRect = menu.getBoundingClientRect(); } catch (e) {}
+            }
+            updateSidebarPin();
+        }, 420);
+    };
+
+    state.show = open;
+    state.hide = close;
+
+    trigger.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (state.open) close(); else open();
+    });
+
+    trigger.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            if (!state.open) open();
+        } else if (e.key === "Escape" && state.open) {
+            e.preventDefault();
+            close();
+        }
+    });
+
+    menu.addEventListener("click", (e) => {
+        const opt = e.target.closest(".fx-select-option");
+        if (!opt || opt.classList.contains("is-disabled")) return;
+        /* The popup belongs to its panel: a click here must not be treated as
+           a click outside (that would slide the Tools sidebar away). */
+        e.stopPropagation();
+        const value = opt.getAttribute("data-value");
+        const index = parseInt(opt.getAttribute("data-index"), 10);
+        close();
+        if (!isNaN(index) && sel.options[index]) {
+            sel.selectedIndex = index;
+        } else {
+            sel.value = value;
+        }
+        sel.dispatchEvent(new Event("input", { bubbles: true }));
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        sync();
+    });
+
+    menu.addEventListener("keydown", (e) => {
+        const items = Array.from(menu.querySelectorAll(".fx-select-option:not(.is-disabled)"));
+        if (!items.length) return;
+        const cur = items.findIndex(i => i.classList.contains("is-focus"));
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            e.preventDefault();
+            const next = e.key === "ArrowDown"
+                ? Math.min(items.length - 1, cur + 1)
+                : Math.max(0, cur <= 0 ? 0 : cur - 1);
+            items.forEach(i => i.classList.remove("is-focus"));
+            items[next].classList.add("is-focus");
+            items[next].scrollIntoView({ block: "nearest" });
+        } else if (e.key === "Enter") {
+            e.preventDefault();
+            (items[cur >= 0 ? cur : 0]).click();
+        } else if (e.key === "Escape") {
+            e.preventDefault();
+            close();
+            trigger.focus();
+        }
+    });
+
+    sel.addEventListener("change", sync);
+    try {
+        const mo = new MutationObserver(() => sync());
+        mo.observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ["selected", "disabled"] });
+    } catch (e) {}
+
+    sync();
+    return state;
+}
+
+function enhanceAllSelects(root) {
+    const scope = root || document;
+    try {
+        scope.querySelectorAll("select").forEach(s => enhanceSelect(s));
+    } catch (e) {}
+}
+
+/* Close any open custom dropdown when clicking elsewhere, scrolling or
+   resizing. */
+try {
+    document.addEventListener("click", (e) => {
+        if (!_fxSelectOpen) return;
+        const st = _fxSelectOpen;
+        if (st.menu && st.menu.contains(e.target)) return;
+        if (st.wrap && st.wrap.contains(e.target)) return;
+        st.hide();
+    });
+    window.addEventListener("resize", () => { if (_fxSelectOpen) _fxSelectOpen.hide(); });
+    window.addEventListener("scroll", () => { if (_fxSelectOpen) _fxSelectOpen.hide(); }, true);
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && _fxSelectOpen) {
+            const st = _fxSelectOpen;
+            st.hide();
+            try { st.trigger.focus(); } catch (e2) {}
+        }
+    });
+} catch (e) {}
+
+/* ---------------------------------------------------------------------------
+   SIDEBAR PIN
+   The Tools sidebar slides in on hover. Its dropdown popup lives on <body>,
+   so moving the mouse into the popup looked like leaving the sidebar and the
+   panel slid away - and after picking an option it closed as well, which
+   looked like something had been applied when it had not.
+
+   The sidebar is now pinned while the pointer is over the sidebar OR over one
+   of its own menus (including the area of a menu that was just used), and it
+   is released when the pointer leaves both.
+   --------------------------------------------------------------------------- */
+let _lastPointer = null;
+let _sidebarMenuRect = null;
+let _sidebarPinTimer = 0;
+let _sidebarPinRaf = 0;
+
+function _pointerIn(r) {
+    if (!_lastPointer || !r) return false;
+    return _lastPointer.x >= r.left && _lastPointer.x <= r.right &&
+           _lastPointer.y >= r.top && _lastPointer.y <= r.bottom;
+}
+
+/* Is the cursor over the sidebar or over one of its dropdown menus? */
+function _pointerOverSidebar() {
+    const sidebar = document.getElementById("preset-sidebar");
+    if (!sidebar) return false;
+    const visibleMenu = document.querySelector(".fx-select-menu.is-visible");
+    if (_lastPointer) {
+        try {
+            const el = document.elementFromPoint(_lastPointer.x, _lastPointer.y);
+            if (el) {
+                if (sidebar.contains(el) || el === sidebar) return true;
+                if (visibleMenu && visibleMenu.contains(el)) return true;
+            }
+        } catch (e) {}
+    }
+    if (visibleMenu && visibleMenu.dataset.fxOwner === "sidebar") {
+        try { if (visibleMenu.matches(":hover")) return true; } catch (e) {}
+    }
+    return false;
+}
+
+function updateSidebarPin() {
+    if (_pointerOverSidebar()) {
+        document.body.classList.add("fx-select-in-sidebar");
+        if (_sidebarPinTimer) { clearTimeout(_sidebarPinTimer); _sidebarPinTimer = 0; }
+        return;
+    }
+    if (_sidebarPinTimer) return;
+    _sidebarPinTimer = setTimeout(() => {
+        _sidebarPinTimer = 0;
+        if (!_pointerOverSidebar()) {
+            document.body.classList.remove("fx-select-in-sidebar");
+            _sidebarMenuRect = null;
+        }
+    }, 280);
+}
+
+try {
+    document.addEventListener("pointermove", (e) => {
+        _lastPointer = { x: e.clientX, y: e.clientY };
+        if (_sidebarPinRaf) return;
+        _sidebarPinRaf = requestAnimationFrame(() => {
+            _sidebarPinRaf = 0;
+            updateSidebarPin();
+        });
+    }, { passive: true });
+    document.addEventListener("pointerdown", (e) => {
+        _lastPointer = { x: e.clientX, y: e.clientY };
+        updateSidebarPin();
+    }, { passive: true });
+    const sb = document.getElementById("preset-sidebar");
+    if (sb) {
+        sb.addEventListener("mouseenter", updateSidebarPin);
+        sb.addEventListener("mouseleave", updateSidebarPin);
+    }
+} catch (e) {}
+
+try {
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", () => {
+            enhanceAllSelects(document);
+            try {
+                const mo = new MutationObserver((muts) => {
+                    muts.forEach(m => m.addedNodes.forEach(n => {
+                        if (n.nodeType !== 1) return;
+                        if (n.tagName === "SELECT") enhanceSelect(n);
+                        else enhanceAllSelects(n);
+                    }));
+                });
+                mo.observe(document.body, { childList: true, subtree: true });
+            } catch (e) {}
+        });
+    } else {
+        enhanceAllSelects(document);
+    }
+} catch (e) {}
+
+try {
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", function () {
+            startMaterialIcons();
+            rescueEmojiGlyphs(document.body);
+            observeEmojiGlyphs();
+        });
+    } else {
+        startMaterialIcons();
+        rescueEmojiGlyphs(document.body);
+        observeEmojiGlyphs();
+    }
+} catch (e) {}

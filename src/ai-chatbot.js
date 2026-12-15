@@ -1330,27 +1330,28 @@ const AI_DATABASE = {
 
         {
             id: "help",
-            keywords: ["help","what can you do","commands","options","what do you do"],
-            patterns: [/(?:help|what can you do|commands?|options?)/i],
-            handler: () =>
-                "Here's what I can do:\n\n" +
+            keywords: ["help","what can you do","commands","options","what do you do","capabilities"],
+            patterns: [/(?:help|what can you do|commands?|options?|capabilities)/i],
+            handler: () => {
+                /* The full list comes from the shared catalogue, so it can
+                   never drift away from what the assistant can really do. */
+                if (typeof buildFullHelp === "function") return buildFullHelp();
+                return "Here's what I can do:\n\n" +
                 "🗓️ **Generate:** \"generate study week\" / \"build me a fitness week\"\n" +
                 "🔄 **Regenerate:** \"regenerate\" / \"redo\"\n" +
                 "➕ **Add task:** \"add Gym from 07:00 to 08:00\"\n" +
                 "🗑️ **Delete task:** \"delete task 3\" / \"delete Gym\"\n" +
                 "🧹 **Clear / Wipe:** \"clear day\" / \"wipe Monday\"\n" +
                 "💾 **Presets:** \"save preset X\" / \"apply X\" / \"list presets\"\n" +
-                "🎨 **Theme:** \"change theme to cyan\" / \"open customiser\" (themes unlock as you rank)\n" +
-                "📋 **To-Dos:** \"open todo list\", persistent tasks with optional due dates\n" +
-                "📅 **Calendar:** \"open calendar\", full-year events, meetings, deadlines\n" +
-                "📅 **Timeline:** \"open timeline\" 🔒 Beginner 3+\n" +
-                "📊 **Analyser:** \"open analyser\" 🔒 Amateur 3+\n" +
+                "🎨 **Theme:** \"change theme to cyan\" / \"open customiser\"\n" +
+                "📋 **To-Dos:** \"open todo list\"\n" +
+                "📅 **Calendar:** \"open calendar\"\n" +
+                "📅 **Timeline:** \"open timeline\"\n" +
+                "📊 **Analyser:** \"open analyser\"\n" +
                 "⭐ **Progress:** \"open progress\" / \"show rewards\"\n" +
-                "✨ **Customiser:** \"open customiser\", themes, chimes, cosmetics, sound toggles\n" +
-                "📅 **Schedule:** \"show my schedule\" / \"what's next\"\n" +
                 "📦 **Crates / Boosters:** \"open crates\" / \"open boosters\"\n" +
-                "💬 **Chat:** how are you, jokes, motivation , I steer back to Momento\n" +
-                "🔔 **Sound:** \"mute\" / \"unmute\""
+                "🔔 **Sound:** \"mute\" / \"unmute\"";
+            }
         },
         {
             id: "day_flex",
@@ -1413,11 +1414,14 @@ function toggleChatWindow() {
     const opening = win.classList.contains("chat-hidden");
     if (opening) {
         win.classList.remove("chat-hidden");
+        if (w) w.classList.add("ai-chat-open");
+        if (typeof closeBackgroundModalsForPage === "function") {
+            try { closeBackgroundModalsForPage("ai-chat"); } catch (e) {}
+        }
     } else {
-        
         if (typeof closeAiChat === "function") closeAiChat();
         else {
-            if (w) w.classList.remove("ai-chat-fullscreen");
+            if (w) { w.classList.remove("ai-chat-fullscreen"); w.classList.remove("ai-chat-open"); }
             win.classList.add("chat-hidden");
         }
     }
@@ -1531,6 +1535,13 @@ function appendMessage(msg, className) {
         if (typeof appendPreviewChat === "function") {
             const who = /user/.test(String(className)) ? "user" : "bot";
             if (!/thinking/.test(String(className))) appendPreviewChat(msg, who);
+        }
+    } catch (e) {}
+    /* Remember the conversation for the AI (opt-in, wiped when the tab closes). */
+    try {
+        if (!/thinking/.test(String(className)) && typeof pushAiContext === "function") {
+            const isUser = /user/i.test(String(className));
+            pushAiContext(isUser ? "user" : "assistant", String(msg || "").replace(/\s+/g, " ").slice(0, 1200));
         }
     } catch (e) {}
     return div;
@@ -3059,8 +3070,7 @@ function runSilentMomentoAction(act) {
         }
         if (a === "close_crates" && typeof closeCratesPage === "function") { closeCratesPage(); return { ok: true }; }
         if (a === "open_customiser" || a === "open_customizer") {
-            if (typeof openCustomiser === "function") openCustomiser();
-            else if (typeof openAppCustomiser === "function") openAppCustomiser();
+            if (typeof openAppCustomiser === "function") openAppCustomiser();
             return { ok: true, message: "*Opened customiser.*" };
         }
         if (a === "open_calendar" || a === "calendar") {
@@ -3075,18 +3085,17 @@ function runSilentMomentoAction(act) {
             return { ok: true, message: "*Opened to-dos.*" };
         }
         if (a === "open_themes" || a === "themes") {
-            if (typeof openThemePicker === "function") openThemePicker();
-            else if (typeof openCustomiser === "function") openCustomiser();
+            if (typeof openAppCustomiser === "function") openAppCustomiser();
             return { ok: true, message: "*Opened themes.*" };
         }
         if (a === "open_preview" && typeof openPreview === "function") { openPreview(); return { ok: true }; }
         if (a === "open_focus" || a === "focus_mode") {
             if (typeof openFocusMode === "function") openFocusMode();
-            else if (typeof startFocusMode === "function") startFocusMode();
+            else if (typeof openMusicPage === "function") openMusicPage();
             return { ok: true, message: "Focus mode." };
         }
         if (a === "open_analytics" || a === "analytics") {
-            if (typeof openAnalytics === "function") openAnalytics();
+            if (typeof openWeeklyReview === "function") openWeeklyReview();
             else if (typeof renderWeeklyAnalytics === "function") renderWeeklyAnalytics();
             return { ok: true };
         }
@@ -3099,8 +3108,8 @@ function runSilentMomentoAction(act) {
             return { ok: true };
         }
         if (a === "open_music" || a === "music") {
-            if (typeof openMusicPanel === "function") openMusicPanel();
-            return { ok: true };
+            if (typeof openMusicPage === "function") openMusicPage();
+            return { ok: true, message: "*Opened music.*" };
         }
 
         if (a === "goto_day" || a === "set_day") {
@@ -3122,8 +3131,8 @@ function runSilentMomentoAction(act) {
         }
 
         if (a === "set_theme" && args.theme) {
-            if (typeof applyTheme === "function") applyTheme(args.theme);
-            else if (typeof setTheme === "function") setTheme(args.theme);
+            if (typeof setThemeById === "function") setThemeById(args.theme);
+            else if (typeof applyTheme === "function") applyTheme(args.theme);
             return { ok: true, message: "Theme set." };
         }
         if (a === "toggle_sound" || a === "sound") {
@@ -3135,8 +3144,7 @@ function runSilentMomentoAction(act) {
         }
 
         if (a === "apply_preset" && args.name) {
-            if (typeof applyPresetByName === "function") applyPresetByName(args.name);
-            else if (typeof applyPreset === "function") applyPreset(args.name);
+            if (typeof applyPreset === "function") applyPreset(args.name);
             return { ok: true, message: "Applied preset " + args.name };
         }
 
@@ -3220,6 +3228,21 @@ function runSilentMomentoAction(act) {
             return { ok: true, message: "Opening week builder." };
         }
 
+        if (a === "set_recurring_routine" && args.name) {
+            if (typeof data === "undefined" || !data.presets || !data.presets[args.name]) {
+                return { ok: false, message: "Preset not found." };
+            }
+            data.recurringRoutine = args.name;
+            data.appliedRoutine = args.name;
+            try { saveData(); renderCurrentDay(); } catch (e) {}
+            return { ok: true, message: "Recurring routine set: " + args.name + " — it will re-apply each new week." };
+        }
+        if (a === "clear_recurring_routine") {
+            data.recurringRoutine = null;
+            try { saveData(); renderCurrentDay(); } catch (e) {}
+            return { ok: true, message: "Recurring routine cleared." };
+        }
+
         return { ok: false, error: "unknown action", message: "I can't do that action yet." };
     } catch (e) {
         console.warn("silent action", e);
@@ -3232,13 +3255,27 @@ async function callPersonalChatbot(userText) {
     if (!settings.usePersonalForChat || !settings.personalApiKey || !settings.personalApiUrl) return null;
     const overview = (typeof getEffectiveSystemPrompt === "function") ? getEffectiveSystemPrompt() : `You are Momento's in-app assistant.`;
     try {
+        /* The remembered conversation goes in with the system prompt, so every
+           answer can take the earlier messages into account. */
+        let ctx = [];
+        try {
+            ctx = (typeof getAiContextForRequest === "function") ? getAiContextForRequest() : [];
+        } catch (e) {}
+        ctx = (ctx || []).filter(m => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string");
+        /* The current message was already appended to the chat - do not send it twice. */
+        if (ctx.length && ctx[ctx.length - 1].role === "user" &&
+            String(ctx[ctx.length - 1].content || "").trim() === String(userText || "").trim()) {
+            ctx = ctx.slice(0, -1);
+        }
+        const history = ctx.map(m => ({ role: m.role, content: String(m.content).slice(0, 2000) }));
         const body = {
             model: settings.personalApiModel || "google/gemini-2.5-flash",
             temperature: 0.4,
             messages: [
-                { role: "system", content: overview },
+                { role: "system", content: overview }
+            ].concat(history).concat([
                 { role: "user", content: String(userText || "").slice(0, 4000) }
-            ]
+            ])
         };
         const res = await fetch(settings.personalApiUrl.replace(/\/$/, "") + "/chat/completions", {
             method: "POST",
@@ -3313,7 +3350,15 @@ function processNLPIntent(rawInput) {
     }
 
     const runLocal = () => {
-        const result = resolveLocalIntent(input, lower);
+        /* With the memory enabled, "delete it" can refer back to what was
+           discussed earlier in this chat. */
+        let effective = input;
+        try {
+            if (typeof resolveAiContextReference === "function") {
+                effective = resolveAiContextReference(input) || input;
+            }
+        } catch (e) {}
+        const result = resolveLocalIntent(effective, String(effective).toLowerCase());
         appendMessage(result, "bot-msg");
     };
 

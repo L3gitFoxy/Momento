@@ -1,0 +1,60 @@
+const fs = require("fs");
+const path = require("path");
+
+const root = path.join(__dirname, "..");
+const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+let version = (process.argv[2] || process.env.RELEASE_VERSION || pkg.version || "").replace(/^v/i, "");
+if (!version) {
+  console.error("No version. Usage: node scripts/make-release-notes.js <version>");
+  process.exit(1);
+}
+
+const changelogPath = path.join(root, "docs", "CHANGELOG.md");
+let changelog = "";
+try {
+  changelog = fs.readFileSync(changelogPath, "utf8");
+} catch (e) {
+  console.error("changelog not found at", changelogPath);
+  process.exit(1);
+}
+
+function extractSection(md, ver) {
+  const lines = md.split(/\r?\n/);
+  const headerRe = new RegExp("^#\\s*Momento\\s+v?" + ver.replace(/\./g, "\\.") + "\\s*$", "i");
+  const anyHeader = /^#\s*Momento\s+v?\d+/i;
+  let start = -1;
+  for (let i = 0; i < lines.length; i++) {
+    if (headerRe.test(lines[i].trim())) {
+      start = i;
+      break;
+    }
+  }
+  if (start < 0) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (anyHeader.test(lines[i].trim())) {
+      end = i;
+      break;
+    }
+  }
+  return lines.slice(start, end).join("\n").trim();
+}
+
+let body = extractSection(changelog, version);
+if (!body) {
+  body = [
+    "# Momento v" + version,
+    "## Changelog",
+    "* See commit history for details",
+    "# `HAPPY PLANNING`"
+  ].join("\n");
+  console.warn("No CHANGELOG.md section for v" + version + ", using fallback.");
+} else {
+  console.log("Using CHANGELOG section for v" + version);
+}
+
+body = body.replace(/^\s*-\s+/gm, "* ");
+
+const out = path.join(root, "release-notes-current.md");
+fs.writeFileSync(out, body + "\n", "utf8");
+console.log("Wrote", out);

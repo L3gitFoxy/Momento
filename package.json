@@ -1,6 +1,6 @@
 {
   "name": "momento",
-  "version": "9.5.0",
+  "version": "10.0.0",
   "description": "Momento — offline-first gamified schedule app with optional google sync",
   "main": "electron/electron-main.js",
   "scripts": {

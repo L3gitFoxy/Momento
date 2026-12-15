@@ -45,19 +45,17 @@ function extractSection(md, ver) {
 
 let body = extractSection(changelog, version);
 if (!body) {
-  // Fallback template so releases are never empty
   body = [
     "# Momento v" + version,
     "## Changelog",
     "* See commit history for details",
     "# `HAPPY PLANNING`"
   ].join("\n");
-  console.warn("No CHANGELOG.md section for v" + version + " — using fallback.");
+  console.warn("No CHANGELOG.md section for v" + version + ", using fallback.");
 } else {
   console.log("Using CHANGELOG section for v" + version);
 }
 
-// Normalize bullets to * 
 body = body.replace(/^\s*-\s+/gm, "* ");
 
 const out = path.join(root, "release-notes-current.md");
