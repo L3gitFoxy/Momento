@@ -656,6 +656,25 @@ button:hover {
     transform: translateX(0);
 }
 
+/* During the walkthrough the sidebar obeys the toggle button only. Hover
+   would keep it stuck open and the close check could never pass.
+   NOTE: `fx-select-in-sidebar` sits ON the body, so it must be a compound
+   selector (body.tutorial-lock.fx-select-in-sidebar) — a descendant
+   selector would never match and the base !important rule would win,
+   sliding the toggle away from under the cursor mid-click. */
+body.tutorial-lock .preset-sidebar:hover {
+    transform: translateX(100%);
+}
+body.tutorial-lock .preset-sidebar.open {
+    transform: translateX(0);
+}
+body.tutorial-lock.fx-select-in-sidebar .preset-sidebar {
+    transform: translateX(100%) !important;
+}
+body.tutorial-lock.fx-select-in-sidebar .preset-sidebar.open {
+    transform: translateX(0) !important;
+}
+
 /* While one of the sidebar's own dropdown menus is open the pointer is over
    the popup (which lives on <body>), so the sidebar must stay pinned open. */
 body.fx-select-in-sidebar .preset-sidebar {
@@ -5692,6 +5711,244 @@ button.btn-yes {
     display: block;
     max-height: 180px;
 }
+
+/* ── Spotlight Tutorial Overlay ── */
+.tutorial-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 21000;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    background: transparent;
+    padding: 0;
+    pointer-events: none;
+}
+.tutorial-overlay.hidden { display: none !important; pointer-events: none !important; visibility: hidden !important; }
+
+/* While the tutorial scrolls the page, the spotlight tracks it exactly
+   (no easing) so it glides with the content instead of chasing it. */
+.tutorial-overlay.tutorial-instant .tutorial-spotlight,
+.tutorial-overlay.tutorial-instant .tutorial-ring {
+    transition: none !important;
+}
+
+/* The walkthrough freezes the app: no page scrolling while it runs. */
+html.tutorial-lock,
+body.tutorial-lock {
+    overflow: hidden !important;
+    overscroll-behavior: none !important;
+}
+
+.tutorial-backdrop {
+    position: absolute;
+    inset: 0;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    z-index: 1;
+    pointer-events: none;
+}
+
+/* Spotlight hole that reveals the target element.
+   The huge spread shadow darkens everything OUTSIDE the hole. */
+.tutorial-spotlight {
+    position: absolute;
+    z-index: 2;
+    pointer-events: none;
+    border-radius: 14px;
+    border: 2px solid var(--accent-color, #a78bfa);
+    box-shadow: 0 0 0 9999px rgba(3, 2, 10, 0.86),
+                0 0 26px color-mix(in srgb, var(--accent-color, #6c5ce7) 65%, transparent);
+    transition: left 0.4s cubic-bezier(0.23, 1, 0.32, 1), top 0.4s cubic-bezier(0.23, 1, 0.32, 1),
+                width 0.4s ease, height 0.4s ease, border-radius 0.4s ease;
+}
+
+/* Pulsing ring around the target element */
+.tutorial-ring {
+    position: absolute;
+    z-index: 3;
+    pointer-events: none;
+    border: 2px solid var(--accent-color, #6c5ce7);
+    border-radius: 50%;
+    box-shadow: 0 0 20px var(--accent-color, #6c5ce7);
+    animation: tutorial-ring-pulse 2s ease-in-out infinite;
+    transition: left 0.4s cubic-bezier(0.23, 1, 0.32, 1), top 0.4s cubic-bezier(0.23, 1, 0.32, 1),
+                width 0.4s ease, height 0.4s ease;
+}
+
+@keyframes tutorial-ring-pulse {
+    0% { transform: scale(1); opacity: 0.8; }
+    50% { transform: scale(1.12); opacity: 1; }
+    100% { transform: scale(1); opacity: 0.8; }
+}
+
+/* Tutorial instruction card */
+.tutorial-card {
+    position: absolute;
+    z-index: 4;
+    pointer-events: auto;
+    width: min(340px, 90vw);
+    background: linear-gradient(180deg, rgba(22, 16, 38, 0.94), rgba(30, 22, 52, 0.94));
+    border: 1.5px solid var(--accent-color, #6c5ce7);
+    border-radius: 16px;
+    padding: 20px 18px 18px;
+    color: var(--text-color, #e2def8);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.04);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+    transition: opacity 0.35s ease, transform 0.35s ease,
+                left 0.4s cubic-bezier(0.23, 1, 0.32, 1), top 0.4s cubic-bezier(0.23, 1, 0.32, 1);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.tutorial-overlay:not(.hidden) .tutorial-card {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+}
+
+.tutorial-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 4px;
+}
+.tutorial-kicker {
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent-color, #a78bfa);
+}
+.tutorial-counter {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--muted-color, #9a96b0);
+    margin-left: auto;
+}
+.tutorial-close {
+    background: rgba(255,255,255,0.08);
+    border: 1px solid rgba(255,255,255,0.18);
+    color: var(--text-color);
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 1rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.tutorial-close:hover { background: rgba(255,255,255,0.16); }
+
+.tutorial-card h2 {
+    margin: 0 0 6px;
+    font-size: 1.25rem;
+    letter-spacing: -0.02em;
+}
+.tutorial-body {
+    margin: 0 0 10px;
+    line-height: 1.5;
+    color: var(--muted-color, #b8b4c8);
+    font-size: 0.93rem;
+}
+.tutorial-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: rgba(108, 92, 231, 0.12);
+    border: 1px dashed rgba(108, 92, 231, 0.35);
+    color: #c7b8ff;
+    font-size: 0.85rem;
+    font-weight: 700;
+    margin-bottom: 6px;
+    width: fit-content;
+}
+.tutorial-progress {
+    display: flex;
+    gap: 6px;
+    justify-content: center;
+    margin: 4px 0 10px;
+}
+.tutorial-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(255,255,255,0.18);
+}
+.tutorial-dot.on {
+    background: var(--accent-color, #a78bfa);
+    box-shadow: 0 0 10px var(--accent-color, #a78bfa);
+}
+
+.tutorial-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 6px;
+}
+.tutorial-btn {
+    border: none;
+    border-radius: 10px;
+    padding: 9px 16px;
+    font-size: 0.88rem;
+    font-weight: 700;
+    cursor: pointer;
+    transition: transform 0.12s, filter 0.2s;
+}
+.tutorial-btn:active { transform: scale(0.96); }
+.tutorial-btn-primary {
+    background: linear-gradient(135deg, var(--accent-color, #6c5ce7), #a855f7);
+    color: #fff;
+    box-shadow: 0 8px 20px rgba(108, 92, 231, 0.4);
+}
+.tutorial-btn-primary:hover { filter: brightness(1.1); }
+.tutorial-btn-secondary {
+    background: rgba(255,255,255,0.08);
+    color: var(--text-color, #e2def8);
+    border: 1px solid rgba(255,255,255,0.18);
+}
+.tutorial-btn-secondary:hover { background: rgba(255,255,255,0.16); }
+.tutorial-btn-skip {
+    background: transparent;
+    color: var(--muted-color, #9a96b0);
+    padding: 7px 14px;
+    font-size: 0.8rem;
+}
+.tutorial-btn-skip:hover { color: var(--text-color, #e2def8); }
+
+.tutorial-barrier {
+    position: absolute;
+    background: transparent;
+    z-index: 1;
+    pointer-events: auto;
+}
+
+/* Target element gets a subtle extra highlight while spotlighted.
+   NOTE: never force `position` here — that would move fixed/sticky targets
+   out from under the spotlight hole. */
+.tutorial-target {
+    outline: 2px solid var(--accent-color, #6c5ce7) !important;
+    outline-offset: 2px !important;
+}
+
+/* Ensure spotlight elements are above modals/panels */
+.tutorial-overlay .onboard-overlay,
+.tutorial-overlay .modal-overlay,
+.tutorial-overlay .crates-page,
+.tutorial-overlay .boosters-page,
+.tutorial-overlay .calendar-page,
+.tutorial-overlay .music-page,
+.tutorial-overlay .todo-drawer,
+.tutorial-overlay .progress-panel,
+.tutorial-overlay .app-settings-panel { z-index: 20999 !important; }
 .discord-signin-btn {
     margin-top: 10px;
     background: #5865F2 !important;

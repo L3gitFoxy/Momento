@@ -16,7 +16,7 @@
          icons this app actually uses: assets/material-symbols-rounded.woff2
          (133 KB) is declared in style.css. No CDN dependency, so the icons
          work offline and never fall back to raw emoji. -->
-    <link rel="stylesheet" href="./style.css?v=10.0.0">
+    <link rel="stylesheet" href="./style.css?v=10.1.0">
 </head>
 
 <body>
@@ -94,7 +94,7 @@
 
         
         <div class="quick-actions">
-            <button type="button" class="quick-action-btn" onclick="toggleTodoDrawer()">
+            <button type="button" class="quick-action-btn" id="todo-quick-open" onclick="toggleTodoDrawer()">
                 📋 To-Dos <span id="todo-count-badge" class="todo-count-badge">0</span>
             </button>
             <button type="button" class="quick-action-btn" id="timeline-btn" onclick="openTimelinePage()">
@@ -832,22 +832,27 @@
 
     <div id="momento-version-watermark" class="momento-version-watermark" aria-hidden="true">v…</div>
 
-    <script src="./src/script.js?v=10.0.0"></script>
-    <script src="./src/ai-chatbot.js?v=10.0.0"></script>
+    <script src="./src/script.js?v=10.1.0"></script>
+    <script src="./src/ai-chatbot.js?v=10.1.0"></script>
 
-    <div id="tutorial-overlay" class="onboard-overlay hidden" aria-hidden="true">
-        <div class="onboard-panel onboard-panel--tutorial">
-            <div class="onboard-kicker">Welcome to Momento</div>
-            <div class="tutorial-visual" id="tutorial-visual" aria-hidden="true"></div>
-            <h2 id="tutorial-title">Plan the day. Play the day.</h2>
-            <p id="tutorial-body" class="onboard-body"></p>
-            <div class="onboard-progress" id="tutorial-progress"></div>
-            <div class="onboard-actions">
-                <button type="button" class="btn-cancel" id="tutorial-skip-btn">Skip</button>
-                <div class="onboard-nav">
-                    <button type="button" class="btn-secondary btn-sm" id="tutorial-prev-btn">Previous</button>
-                    <button type="button" class="btn-save-final" id="tutorial-next-btn">Next</button>
-                </div>
+    <div id="tutorial-overlay" class="tutorial-overlay hidden" aria-hidden="true">
+        <div class="tutorial-backdrop" id="tutorial-backdrop"></div>
+        <div class="tutorial-spotlight" id="tutorial-spotlight"></div>
+        <div class="tutorial-ring" id="tutorial-ring"></div>
+        <div class="tutorial-card" id="tutorial-card">
+            <div class="tutorial-header">
+                <span class="tutorial-kicker">Momento Walkthrough</span>
+                <span class="tutorial-counter" id="tutorial-counter">1 / 8</span>
+                <button type="button" class="tutorial-close" id="tutorial-close-btn" title="Skip tutorial">✕</button>
+            </div>
+            <h2 id="tutorial-title">Welcome to Momento</h2>
+            <p id="tutorial-body" class="tutorial-body"></p>
+            <div class="tutorial-action" id="tutorial-action"></div>
+            <div class="tutorial-progress" id="tutorial-progress"></div>
+            <div class="tutorial-actions">
+                <button type="button" class="tutorial-btn tutorial-btn-secondary" id="tutorial-prev-btn">Previous</button>
+                <button type="button" class="tutorial-btn tutorial-btn-primary" id="tutorial-next-btn">Next</button>
+                <button type="button" class="tutorial-btn tutorial-btn-skip" id="tutorial-skip-btn">Skip walkthrough</button>
             </div>
         </div>
     </div>
@@ -1089,6 +1094,13 @@
             <button type="button" class="app-settings-update-btn" style="width:100%;margin:6px 0 10px" onclick="createDataRestorePoint()">Create a data restore point</button>
             <div id="backup-list" class="backup-list"></div>
             <button type="button" class="app-settings-hint-btn" onclick="refreshBackupList()">Refresh backup list</button>
+
+            <hr class="app-settings-hr" />
+            <div class="app-settings-row">
+                <span class="app-settings-label">Tutorial walkthrough</span>
+                <button type="button" class="app-settings-update-btn" onclick="startTutorialWalkthrough()" style="flex:1">Show tutorial again</button>
+                <span class="app-settings-hint">Re-run the spotlight walkthrough through the app's main features.</span>
+            </div>
 
             <button type="button" class="btn-save-final app-settings-save" onclick="saveAppSettings()">Save settings</button>
         </div>

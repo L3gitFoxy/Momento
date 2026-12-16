@@ -2594,6 +2594,7 @@ function loadData() {
 
    Now every remote write goes through one queue, so the last write
    always wins, and an empty payload can never overwrite real data.
+   Remote writes are also coalesced - see enqueueRemoteSave below.
    ------------------------------------------------------------------ */
 let _saveQueue = Promise.resolve();
 let _saveQueued = 0;
@@ -2607,6 +2608,146 @@ function enqueueRemoteSave(task) {
         _saveQueued = Math.max(0, _saveQueued - 1);
     });
     return _saveQueue;
+}
+
+/* ------------------------------------------------------------------
+   Remote writes are COALESCED and failures are classified.
+   The app calls saveData() from ~120 places (every note keystroke,
+   every block toggle, every tutorial click). Firing one full-payload
+   UPDATE per call flooded the database until it answered "canceling
+   statement due to statement timeout" - with an error toast for each
+   failure. A burst of changes now results in ONE write once things go
+   quiet, and transient server hiccups are retried silently.
+   ------------------------------------------------------------------ */
+const REMOTE_SAVE_DEBOUNCE_MS = 1200;
+let _remoteSaveTimer = 0;
+let _remoteSavePending = null;     /* { kind, snapshot } */
+let _remoteSaveRetryCount = 0;
+let _remoteSaveRetryTimer = 0;
+let _lastCloudErrorToast = 0;
+
+/* A statement timeout / deadlock / overloaded database is a transient
+   server condition, not a lost save: the local copy is already written.
+   These must never raise an error toast - they are retried quietly. */
+function isTransientSyncError(msg) {
+    const s = String(msg || "").toLowerCase();
+    return /statement timeout|canceling statement|deadlock|too many connections|connection reset|socket hang up|overload|service unavailable|try again|timeout|timed out|pg_canceled|57p01|53300/.test(s);
+}
+
+/* One error toast every 30 seconds at most - a failing sync must never
+   bury the screen in identical popups. */
+function showSyncErrorToast(msg) {
+    const now = Date.now();
+    if (now - _lastCloudErrorToast < 30000) return;
+    _lastCloudErrorToast = now;
+    try { showToast("Failed to sync to cloud: " + msg, "error"); } catch (e) {}
+}
+
+function scheduleRemoteSave(kind, snapshot) {
+    _remoteSavePending = { kind: kind, snapshot: snapshot };
+    if (_remoteSaveTimer) clearTimeout(_remoteSaveTimer);
+    _remoteSaveTimer = setTimeout(flushRemoteSave, REMOTE_SAVE_DEBOUNCE_MS);
+}
+
+function flushRemoteSave() {
+    _remoteSaveTimer = 0;
+    const job = _remoteSavePending;
+    if (!job) return;
+    _remoteSavePending = null;
+    enqueueRemoteSave(async () => { await runRemoteSave(job.kind, job.snapshot); });
+}
+
+/* Retry a transient failure with a growing backoff, silently. */
+function scheduleRemoteRetry(kind, snapshot) {
+    if (_remoteSaveRetryTimer) clearTimeout(_remoteSaveRetryTimer);
+    _remoteSaveRetryCount++;
+    if (_remoteSaveRetryCount > 4) {
+        _remoteSaveRetryCount = 0;
+        return;
+    }
+    const delay = Math.min(60000, 3000 * Math.pow(2, _remoteSaveRetryCount));
+    _remoteSaveRetryTimer = setTimeout(function () {
+        _remoteSaveRetryTimer = 0;
+        enqueueRemoteSave(async () => { await runRemoteSave(kind, snapshot); });
+    }, delay);
+}
+
+function getSessionToken() {
+    try {
+        const s = getSession();
+        return (s && s.token) || "";
+    } catch (e) { return ""; }
+}
+
+async function runRemoteSave(kind, snapshot) {
+    if (kind === "local") {
+        try {
+            const base = (localStorage.getItem("MOMENTO_MUSIC_API") || sameOriginApiBase() || "http://127.0.0.1:8787").replace(/\/$/, "");
+            const res = await fetch(base + "/api/auth/data", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json", "Authorization": "Bearer " + getSessionToken() },
+                body: JSON.stringify({ data: snapshot }),
+                signal: AbortSignal.timeout(8000),
+            });
+            if (!res.ok) {
+                const errBody = await res.json().catch(() => ({}));
+                console.warn("[saveData] local file sync failed:", res.status, errBody);
+            } else {
+                _serverHasData = isMeaningfulAppData(snapshot);
+                console.log("[saveData] Data saved to local users.json");
+            }
+        } catch (e) {
+            console.warn("[saveData] local server unreachable, kept browser storage only:", e.message || e);
+        }
+        return;
+    }
+
+    /* Cloud (Supabase) */
+    try {
+        const { error: supabaseError } = await supabaseClient
+            .from("profiles")
+            .update({ app_data: snapshot })
+            .eq("id", currentUser);
+
+        if (supabaseError) {
+            const msg = String(supabaseError.message || supabaseError);
+            if (isNetworkErrorLike(msg) || navigator.onLine === false) {
+                window._cloudSyncPending = true;
+                console.warn("[saveData] offline, cloud sync deferred");
+                return;
+            }
+            if (isTransientSyncError(msg)) {
+                /* The database was busy - the local save is safe, so retry
+                   quietly instead of shouting at the user. */
+                window._cloudSyncPending = true;
+                console.warn("[saveData] cloud busy, retrying:", msg);
+                scheduleRemoteRetry("cloud", snapshot);
+                return;
+            }
+            console.error("[saveData] Supabase update error:", msg);
+            showSyncErrorToast(msg);
+            return;
+        }
+        _serverHasData = isMeaningfulAppData(snapshot);
+        window._cloudSyncPending = false;
+        _remoteSaveRetryCount = 0;
+        console.log("[saveData] Data synced to Supabase successfully.");
+    } catch (e) {
+        const msg = String((e && e.message) || e);
+        if (isNetworkErrorLike(msg) || navigator.onLine === false) {
+            window._cloudSyncPending = true;
+            console.warn("[saveData] offline, cloud sync deferred", msg);
+            return;
+        }
+        if (isTransientSyncError(msg)) {
+            window._cloudSyncPending = true;
+            console.warn("[saveData] cloud busy, retrying:", msg);
+            scheduleRemoteRetry("cloud", snapshot);
+            return;
+        }
+        console.error("[saveData] Could not save Momento data:", e);
+        showSyncErrorToast(msg);
+    }
 }
 
 /* A payload that carries no user data must never replace a payload that
@@ -2638,30 +2779,7 @@ async function saveData() {
             const session = getSession();
             if (session && session.token) {
                 if (shouldSkipRemoteSave(data)) return;
-                const snapshot = JSON.parse(payload);
-                enqueueRemoteSave(async () => {
-                    try {
-                        const base = (localStorage.getItem("MOMENTO_MUSIC_API") || sameOriginApiBase() || "http://127.0.0.1:8787").replace(/\/$/, "");
-                        const res = await fetch(base + "/api/auth/data", {
-                            method: "PUT",
-                            headers: {
-                                "Content-Type": "application/json",
-                                "Authorization": "Bearer " + session.token,
-                            },
-                            body: JSON.stringify({ data: snapshot }),
-                            signal: AbortSignal.timeout(4000),
-                        });
-                        if (!res.ok) {
-                            const errBody = await res.json().catch(() => ({}));
-                            console.warn("[saveData] local file sync failed:", res.status, errBody);
-                        } else {
-                            _serverHasData = isMeaningfulAppData(snapshot);
-                            console.log("[saveData] Data saved to local users.json");
-                        }
-                    } catch (e) {
-                        console.warn("[saveData] local server unreachable, kept browser storage only:", e.message || e);
-                    }
-                });
+                scheduleRemoteSave("local", JSON.parse(payload));
             }
             return;
         }
@@ -2670,28 +2788,7 @@ async function saveData() {
         if (currentUser && supabaseClient) {
             try { localStorage.setItem("momento_last_cloud_user", currentUser); } catch (e) {}
             if (shouldSkipRemoteSave(data)) return;
-            const snapshot = JSON.parse(payload);
-            enqueueRemoteSave(async () => {
-                const { error: supabaseError } = await supabaseClient
-                    .from("profiles")
-                    .update({ app_data: snapshot })
-                    .eq("id", currentUser);
-
-                if (supabaseError) {
-                    if (isNetworkErrorLike(supabaseError) || navigator.onLine === false) {
-                        
-                        window._cloudSyncPending = true;
-                        console.warn("[saveData] offline, cloud sync deferred");
-                        return;
-                    }
-                    console.error("[saveData] Supabase update error:", supabaseError.message);
-                    showToast("Failed to sync to cloud: " + supabaseError.message, "error");
-                    return;
-                }
-                _serverHasData = isMeaningfulAppData(snapshot);
-                window._cloudSyncPending = false;
-                console.log("[saveData] Data synced to Supabase successfully.");
-            });
+            scheduleRemoteSave("cloud", JSON.parse(payload));
         }
     } catch (error) {
         if (isNetworkErrorLike(error) || navigator.onLine === false) {
@@ -2700,7 +2797,7 @@ async function saveData() {
             return;
         }
         console.error("[saveData] Could not save Momento data:", error);
-        showToast("Failed to save data.", "error");
+        try { showToast("Failed to save data.", "error"); } catch (e) {}
     }
 }
 
@@ -7430,7 +7527,12 @@ function closeMusicPage() {
 function toggleMusicDock() { openMusicPage(); }
 
 function setMusicVolume(val) {
-    _musicVolume = Math.max(0, Math.min(100, Number(val))) / 100;
+    const s = getAppSettings();
+    const musicPct = (s && s.volumes && s.volumes.music != null) ? Number(s.volumes.music) : 100;
+    const pct = Math.max(0, Math.min(500, Number(val)));
+    /* Now-playing slider position scaled by the music volume multiplier
+       from the volume mixer, so 150% in settings actually makes sound louder. */
+    _musicVolume = Math.max(0, (pct / 100) * (musicPct / 100));
     ["stream-audio", "local-audio"].forEach(id => {
         const a = document.getElementById(id);
         if (a) a.volume = _musicVolume;
@@ -11543,7 +11645,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "10.0.0";
+const CHANGELOG_VERSION = "10.1.0";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -11555,6 +11657,7 @@ const DEFAULT_DEVICE_CONFIG = {
     showedCL8_1: false,
     showedCL9_0: false,
     showedCL10_0: false,
+    showedCL10_1: false,
     changelogVersionShown: null
 };
 
@@ -11618,148 +11721,131 @@ async function saveDeviceConfig(patch) {
 
 const TUTORIAL_STEPS = [
     {
-        title: "Welcome to Momento",
-        body: "Momento is a weekly time-block planner with XP, ranks, and light gamification so planning feels worth opening. This short tour shows the main pieces, you can skip anytime and reopen help later.",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-pulse">
-    <rect x="40" y="40" width="280" height="80" rx="14" fill="#1a1528" stroke="#6c5ce7"/>
-    <text x="180" y="75" text-anchor="middle" fill="#c4b5fd" font-size="18" font-family="system-ui">Momento</text>
-    <text x="180" y="100" text-anchor="middle" fill="#9a96b0" font-size="11" font-family="system-ui">Plan · Focus · Level up</text>
-  </g>
-</svg>`
-    },
-    {
+        target: "#day-tabs-container",
         title: "Your week in blocks",
-        body: "Each day is a list of time blocks (study, school, gym, sleep…). Tap a day tab at the top to switch. Add blocks with start/end times. Checking a block off on today (within about 2 hours of its start) awards XP.",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-slide">
-    <rect x="20" y="24" width="48" height="22" rx="8" fill="#6c5ce7"/><text x="44" y="39" text-anchor="middle" fill="#fff" font-size="10" font-family="system-ui">Mon</text>
-    <rect x="74" y="24" width="48" height="22" rx="8" fill="#2d2250"/><text x="98" y="39" text-anchor="middle" fill="#9a96b0" font-size="10" font-family="system-ui">Tue</text>
-    <rect x="128" y="24" width="48" height="22" rx="8" fill="#2d2250"/><text x="152" y="39" text-anchor="middle" fill="#9a96b0" font-size="10" font-family="system-ui">Wed</text>
-  </g>
-  <g class="tut-anim tut-bounce" style="animation-delay:0.2s">
-    <rect x="24" y="60" width="310" height="28" rx="8" fill="#1a1528" stroke="#3d2f6b"/>
-    <text x="36" y="78" fill="#a78bfa" font-size="10" font-family="system-ui">09:00-10:30  Study</text>
-    <rect x="24" y="96" width="310" height="28" rx="8" fill="#1a1528" stroke="#3d2f6b"/>
-    <text x="36" y="114" fill="#a78bfa" font-size="10" font-family="system-ui">10:30-12:00  School</text>
-  </g>
-</svg>`
+        body: "This is the heart of Momento. Each day has its own list of time blocks — study, school, gym, sleep. Tap any day tab to jump between them.",
+        action: "Tap any day tab",
+        waitFor: { type: "click", selector: ".day-tab" }
     },
     {
+        target: ".add-block-btn",
+        title: "Add a time block",
+        body: "Tap “+ Add Time Block” to create one, then give it a name and a start/end time. That is the whole planning loop. (Ctrl+Z removes the sample block again.)",
+        action: "Tap + Add Time Block",
+        waitFor: { type: "click", selector: ".add-block-btn" }
+    },
+    {
+        target: "#xp-pill",
         title: "XP, ranks & streaks",
-        body: "Finishing blocks earns XP and pushes your rank (Starter → Mythic). Keep a streak by completing something each day. Rank rewards can include crate keys, open crates for themes, chimes, and boosters.",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-pulse">
-    <rect x="50" y="50" width="260" height="24" rx="12" fill="#2d2250"/>
-    <rect x="50" y="50" width="160" height="24" rx="12" fill="#6c5ce7"/>
-    <text x="180" y="100" text-anchor="middle" fill="#e2def8" font-size="13" font-family="system-ui">Expert · 1,105 XP left</text>
-  </g>
-</svg>`
+        body: "Check off a block on today and you earn XP. XP pushes your rank (Starter → Mythic) and keeps your daily streak alive.",
+        action: "Tap the XP pill to open your progress",
+        waitFor: { type: "click", selector: "#xp-pill" },
+        closeTarget: "#progress-panel .close-btn",
+        closeHole: "#progress-panel",
+        closeTitle: "That's your progress & rewards",
+        closeBody: "XP, rank, streak and the whole reward ladder live in here. Tap ✕ to close it.",
+        closeAction: "Tap ✕ to close the progress panel"
     },
     {
-        title: "AI week builder",
-        body: "Type generate study week in the AI chat (robot button). Tell it fixed classes or sports; say no when done. Preview the week, request changes, or Accept. Accept keeps XP you already earned.",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-fade">
-    <rect x="30" y="30" width="180" height="100" rx="12" fill="#1a1528" stroke="#2d2250"/>
-    <text x="42" y="52" fill="#a7f3d0" font-size="11" font-family="system-ui">Any fixed classes?</text>
-    <text x="42" y="72" fill="#9a96b0" font-size="10" font-family="system-ui">School Mon-Sat 6:30-14:30</text>
-  </g>
-  <g class="tut-anim tut-bounce">
-    <circle cx="280" cy="80" r="36" fill="#6c5ce7"/>
-    <text x="280" y="86" text-anchor="middle" fill="#fff" font-size="22">🤖</text>
-  </g>
-</svg>`
+        target: "#today-mode-btn",
+        title: "Today Mode & Day Flex",
+        body: "Today Mode shows your current block with Done, Snooze and Skip. Day Flex reshapes the rest of today when you fall behind.",
+        action: "Tap Today Mode",
+        waitFor: { type: "click", selector: "#today-mode-btn" },
+        closeTarget: "#today-mode-btn",
+        closeTitle: "Today Mode is on",
+        closeBody: "It keeps a live bar for whatever you are doing right now. Tap Today Mode again to switch it back off.",
+        closeAction: "Tap Today Mode again to turn it off"
     },
     {
-        title: "Todos that stick",
-        body: "Open the to-do drawer for lasting tasks with due dates. Use Add for… for today, tomorrow, or next Monday. Completing them gives XP; rushing too fast can cost a small penalty.",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-slide">
-    <rect x="40" y="36" width="280" height="90" rx="12" fill="#1a1528" stroke="#2d2250"/>
-    <text x="56" y="58" fill="#a78bfa" font-size="11" font-family="system-ui">Persistent To-Dos</text>
-    <rect x="56" y="72" width="12" height="12" rx="3" fill="#6c5ce7"/>
-    <text x="76" y="82" fill="#e2def8" font-size="11" font-family="system-ui">Finish essay</text>
-    <rect x="56" y="96" width="12" height="12" rx="3" fill="#2d2250"/>
-    <text x="76" y="106" fill="#9a96b0" font-size="11" font-family="system-ui">Call dentist</text>
-  </g>
-</svg>`
+        target: "#todo-quick-open",
+        title: "To-dos that stick",
+        body: "Blocks live on one day. To-dos stay until you finish them. Open the drawer, pick a due date, and tick them off for XP.",
+        action: "Open the To-Dos drawer",
+        waitFor: { type: "click", selector: "#todo-quick-open" },
+        closeTarget: "#todo-drawer .close-btn",
+        closeHole: "#todo-drawer",
+        closeTitle: "That's the to-do drawer",
+        closeBody: "Every panel opens and closes the same way. Tap ✕ to get back to your day.",
+        closeAction: "Tap ✕ to close the drawer"
     },
     {
+        target: "#calendar-btn",
         title: "Calendar & yearly events",
-        body: "The calendar holds exams, meetings, birthdays, and anniversaries. Dots on the month view mark days with pending todos. Yearly events can surface on the home view when the day arrives.",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-pulse">
-    <rect x="90" y="28" width="180" height="110" rx="12" fill="#1a1528" stroke="#2d2250"/>
-    <text x="180" y="52" text-anchor="middle" fill="#a78bfa" font-size="11" font-family="system-ui">October</text>
-    <circle cx="130" cy="80" r="5" fill="#e84393" class="tut-anim tut-bounce"/>
-    <circle cx="180" cy="80" r="5" fill="#6c5ce7"/>
-    <circle cx="230" cy="80" r="5" fill="#00b894"/>
-    <circle cx="155" cy="110" r="5" fill="#fbbf24"/>
-  </g>
-</svg>`
+        body: "Exams, meetings, birthdays — anything that isn't a time block goes in the calendar. Yearly events repeat every year on their own.",
+        action: "Open the calendar",
+        waitFor: { type: "click", selector: "#calendar-btn" },
+        closeTarget: "#calendar-page .btn-cancel",
+        closeHole: "#calendar-page",
+        closeTitle: "That's the full calendar",
+        closeBody: "Add events, or a yearly event that repeats every year. Tap Close to go back to your day.",
+        closeAction: "Tap Close to leave the calendar"
     },
     {
-        title: "Focus mode & music",
-        body: "Open a block in focus mode to run a timer and micro-steps. The music page lets you play local or free tracks. While music plays, the now-playing bar stays on top of every page. Use Day Flex when you fall behind to reshape the rest of today.",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-pulse">
-    <circle cx="100" cy="80" r="40" fill="#1a1528" stroke="#6c5ce7" stroke-width="4"/>
-    <text x="100" y="86" text-anchor="middle" fill="#fff" font-size="14" font-family="system-ui">25:00</text>
-  </g>
-  <g class="tut-anim tut-slide">
-    <rect x="170" y="55" width="150" height="50" rx="10" fill="#1a1528" stroke="#3d2f6b"/>
-    <text x="190" y="78" fill="#e2def8" font-size="11" font-family="system-ui">▶  Now playing</text>
-    <text x="190" y="94" fill="#9a96b0" font-size="9" font-family="system-ui">Lo-fi study mix</text>
-  </g>
-</svg>`
+        target: "#music-quick-open",
+        title: "Focus timer & music",
+        body: "Run a focus timer with micro-steps while a track plays. The now-playing bar stays on top of every screen so your music follows you.",
+        action: "Open Focus & Music",
+        waitFor: { type: "click", selector: "#music-quick-open" },
+        closeTarget: "#music-page .btn-cancel",
+        closeHole: "#music-page",
+        closeTitle: "Focus & Music",
+        closeBody: "Search free tracks, add your own files, or just run the timer. Tap ✕ to go back.",
+        closeAction: "Tap ✕ to close Focus & Music"
     },
     {
-        title: "Crates, themes & boosters",
-        body: "Spend keys on crate tiers for XP, themes, chimes, cosmetics, and XP boosters. Booster duration depends on crate tier; multiplier free-rolls with luck. Apply themes from the customiser once unlocked.",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-bounce">
-    <rect x="50" y="45" width="70" height="70" rx="12" fill="#6c5ce7"/>
-    <text x="85" y="85" text-anchor="middle" fill="#fff" font-size="12" font-family="system-ui">Rare</text>
-  </g>
-  <g class="tut-anim tut-bounce" style="animation-delay:0.2s">
-    <rect x="145" y="45" width="70" height="70" rx="12" fill="#e84393"/>
-    <text x="180" y="85" text-anchor="middle" fill="#fff" font-size="11" font-family="system-ui">Legend</text>
-  </g>
-  <g class="tut-anim tut-bounce" style="animation-delay:0.4s">
-    <rect x="240" y="45" width="70" height="70" rx="12" fill="#0984e3"/>
-    <text x="275" y="85" text-anchor="middle" fill="#fff" font-size="11" font-family="system-ui">Mythic</text>
-  </g>
-</svg>`
+        target: "#ai-chat-toggle",
+        title: "Your AI assistant",
+        body: "Need a week built for you? Tap the 🤖 robot and ask. It can draft your whole week, open crates, run Day Flex, and control the app for you.",
+        action: "Tap the 🤖 robot button",
+        waitFor: { type: "click", selector: "#ai-chat-toggle" }
     },
     {
-        title: "Settings & personal AI",
-        body: "The gear (bottom-right) opens settings: AI routing, system tray, start with Windows/Mac, personal API keys (e.g. Groq), volume mixer, and optional system-prompt edits. Save after changes, closing without save asks you to confirm.",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-pulse">
-    <circle cx="180" cy="80" r="36" fill="#1a1528" stroke="#c4b5fd" stroke-width="3"/>
-    <text x="180" y="88" text-anchor="middle" fill="#c4b5fd" font-size="28">⚙</text>
-  </g>
-</svg>`
+        target: "#chat-input",
+        holeTarget: "#ai-chat-window",
+        title: "Say hi to your AI",
+        body: "Just talk to it. Type “hi”, or “build me a study week”. Turn on “Allow the AI to remember this chat” in Settings if you want it to recall earlier messages.",
+        action: "Type a message in the chat",
+        waitFor: { type: "input", selector: "#chat-input" }
     },
     {
-        title: "You're ready",
-        body: "Sign in for cloud sync across devices, or stay local. Plan a day, check off a block, and open a crate when you have keys. Type help in the AI chat anytime. Happy planning!",
-        visual: `<svg viewBox="0 0 360 160" xmlns="http://www.w3.org/2000/svg" class="tutorial-svg">
-  <rect width="360" height="160" rx="16" fill="#0d0a14"/>
-  <g class="tut-anim tut-bounce">
-    <text x="180" y="90" text-anchor="middle" fill="#a7f3d0" font-size="22" font-family="system-ui">✓ Let's go</text>
-  </g>
-</svg>`
+        target: "#ai-chat-toggle",
+        title: "Close the AI chat",
+        body: "The chat stays tucked in the corner until you need it. Tap the robot again to put it away.",
+        action: "Tap the 🤖 robot again to close the chat",
+        waitFor: { type: "click", selector: "#ai-chat-toggle" }
+    },
+    {
+        target: "#app-settings-btn",
+        title: "Settings & the volume mixer",
+        body: "The ⚙ gear opens Settings: AI routing, the volume mixer, personal API keys, themes, backups and more. Save after you change anything.",
+        action: "Open the Settings panel",
+        waitFor: { type: "click", selector: "#app-settings-btn" },
+        closeTarget: "#app-settings-panel .app-settings-header .close-btn",
+        closeHole: "#app-settings-panel",
+        closeTitle: "That's Settings",
+        closeBody: "Change anything you like, then hit Save. Tap ✕ to dismiss it.",
+        closeAction: "Tap ✕ to close Settings"
+    },
+    {
+        target: "#sidebar-toggle-btn",
+        title: "Tools sidebar",
+        body: "Presets, the week analyser, crates, boosters and the customiser all live in the Tools sidebar.",
+        action: "Open the Tools sidebar",
+        waitFor: { type: "click", selector: "#sidebar-toggle-btn" },
+        closeTarget: "#sidebar-toggle-btn",
+        closeHole: "#preset-sidebar",
+        closeHoleExtra: "#sidebar-toggle-btn",
+        closeTitle: "That's the Tools sidebar",
+        closeBody: "Save a week as a preset here, analyse your week, or open crates. Tap ‹ again to tuck it away.",
+        closeAction: "Tap ‹ to close the sidebar"
+    },
+    {
+        target: null,
+        title: "You're ready!",
+        body: "Plan the week, check off blocks, earn XP, and open crates when you have keys. Type “help” in the AI chat for the full command list. Happy planning!",
+        action: null,
+        waitFor: null
     }
 ];
 
@@ -11843,6 +11929,18 @@ const CHANGELOG_9_4_2 = [
     "XP is recorded with the day it was earned, so revocation uses the real calendar date"
 ];
 
+const CHANGELOG_10_1_0 = [
+    "New and improved walk-through tutorial: a spotlight tour that walks you through the real app, dims everything else, highlights the exact button to press, and waits for you to actually do it before moving on",
+    "Added draggable now-playing bar: pick it up and drop it anywhere on screen (it remembers where you put it)",
+    "Volume mixer works properly now: sliders apply live as you drag them, music and voice can go past 100% (up to 500%), and the now-playing slider respects the mixer setting",
+    "No more cloud-sync error spam: saves are bundled together instead of flooding the database, and a busy server retries quietly in the background instead of throwing an error toast every few seconds",
+    "AI chat memory reliably forgets: closing the app or the tab always wipes the conversation memory, so the assistant starts fresh every time",
+    "Quest progress saves properly: quest state is written and restored correctly, so completed quests no longer disappear",
+    "Tools sidebar behaves: it no longer slides open on its own, and it stays put while you use its dropdowns",
+    "Changelog shower now actually appears (after you sign in, never over the sign-in screen)",
+    "Bug fixes and stability improvements"
+];
+
 const CHANGELOG_10_0_0 = [
     "Complete visual overhaul: emojis replaced with Google Material Symbols icons, redesigned UI throughout",
     "Redesigned to-dos, focus timer, and settings pages",
@@ -11877,33 +11975,455 @@ const CHANGELOG_9_3_1 = [
 ];
 
 let _tutorialIndex = 0;
+let _tutorialWaitForResolved = false;
+let _tutorialInteractionHandler = null;
+let _tutorialPhase = "action";   /* "action" -> "close" -> done */
+let _tutorialScrollLocked = false;
+let _tutorialWheelHandler = null;
+let _tutorialTouchHandler = null;
+let _tutorialKeyHandler = null;
+let _tutorialScrollHandler = null;
+let _tutorialScrollEndTimer = 0;
+
+function isTutorialActive() {
+    const el = document.getElementById("tutorial-overlay");
+    return !!(el && !el.classList.contains("hidden"));
+}
+
+/* The step the user is on, taking the close phase into account. */
+function getTutorialView(step) {
+    if (_tutorialPhase === "done") {
+        return {
+            target: null,
+            holeTarget: null,
+            title: "✓ " + (step.closeTitle || step.title),
+            body: "Nicely done. Hit Next to keep going.",
+            action: null,
+            waitFor: null
+        };
+    }
+    if (_tutorialPhase === "close" && step.closeTarget) {
+        return {
+            target: step.closeTarget,
+            holeTarget: step.closeHole || step.closeTarget,
+            holeExtra: step.closeHoleExtra || null,
+            title: step.closeTitle || step.title,
+            body: step.closeBody || step.body,
+            action: step.closeAction || "Close it",
+            waitFor: { type: "click", selector: step.closeTarget }
+        };
+    }
+    return {
+        target: step.target,
+        holeTarget: step.holeTarget || step.target,
+        holeExtra: step.holeExtra || null,
+        title: step.title,
+        body: step.body,
+        action: step.action,
+        waitFor: step.waitFor
+    };
+}
 
 function renderTutorialStep() {
     const step = TUTORIAL_STEPS[_tutorialIndex] || TUTORIAL_STEPS[0];
+    const view = getTutorialView(step);
     const title = document.getElementById("tutorial-title");
     const body = document.getElementById("tutorial-body");
-    const visual = document.getElementById("tutorial-visual");
+    const action = document.getElementById("tutorial-action");
+    const counter = document.getElementById("tutorial-counter");
     const prog = document.getElementById("tutorial-progress");
     const prev = document.getElementById("tutorial-prev-btn");
     const next = document.getElementById("tutorial-next-btn");
-    if (title) title.textContent = step.title;
-    if (body) body.textContent = step.body;
-    if (visual) visual.innerHTML = step.visual || "";
+    if (title) title.textContent = view.title;
+    if (body) body.textContent = view.body;
+    if (action) {
+        action.textContent = view.action || "";
+        action.style.display = view.action ? "inline-flex" : "none";
+    }
+    if (counter) counter.textContent = (_tutorialIndex + 1) + " / " + TUTORIAL_STEPS.length;
     if (prog) {
         prog.innerHTML = TUTORIAL_STEPS.map((_, i) =>
-            `<span class="onboard-dot ${i === _tutorialIndex ? "on" : ""}"></span>`
+            '<span class="tutorial-dot ' + (i === _tutorialIndex ? "on" : "") + '"></span>'
         ).join("");
     }
     if (prev) prev.disabled = _tutorialIndex <= 0;
-    if (next) next.textContent = _tutorialIndex >= TUTORIAL_STEPS.length - 1 ? "Finish" : "Next";
+
+    positionTutorialSpotlight(view);
+
+    if (_tutorialInteractionHandler) {
+        document.removeEventListener(_tutorialInteractionHandler.type, _tutorialInteractionHandler.handler, true);
+        _tutorialInteractionHandler = null;
+    }
+    _tutorialWaitForResolved = !view.waitFor;
+    if (view.waitFor) {
+        setupTutorialWaitFor(view, step, 0);
+    }
+    updateTutorialNextButton();
 }
 
-function openTutorial(startStep) {
-    _tutorialIndex = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, Number(startStep) || 0));
+function positionTutorialSpotlight(view, attempt, skipScroll) {
+    const spotlight = document.getElementById("tutorial-spotlight");
+    const ring = document.getElementById("tutorial-ring");
+    const card = document.getElementById("tutorial-card");
+    const overlay = document.getElementById("tutorial-overlay");
+    const step = view || {};
+    const targetEl = step.target ? document.querySelector(step.target) : null;
+
+    document.querySelectorAll(".tutorial-barrier").forEach(b => b.remove());
+    document.querySelectorAll(".tutorial-target").forEach(t => t.classList.remove("tutorial-target"));
+
+    const hideSpot = function () {
+        if (spotlight) spotlight.style.display = "none";
+        if (ring) ring.style.display = "none";
+    };
+
+    const centerCard = function () {
+        if (card) {
+            card.style.left = "50%";
+            card.style.top = "50%";
+            card.style.transform = "translate(-50%, -50%)";
+            card.style.width = "min(400px, 88vw)";
+        }
+    };
+
+    /* The target may not have rendered yet (the app was still booting, or
+       a panel is animating in). Keep looking instead of showing nothing. */
+    if (step.target && !targetEl) {
+        if ((attempt || 0) < 25) {
+            setTimeout(function () { positionTutorialSpotlight(view, (attempt || 0) + 1); }, 120);
+            return;
+        }
+        hideSpot();
+        centerCard();
+        return;
+    }
+
+    if (!targetEl) {
+        hideSpot();
+        centerCard();
+        return;
+    }
+
+    /* Highlight FIRST, then measure — the class must never change layout,
+       but measuring last guarantees the hole matches the real position. */
+    targetEl.classList.add("tutorial-target");
+    if (!skipScroll) scrollTutorialTargetIntoView(targetEl);
+
+    const rect = targetEl.getBoundingClientRect();
+    /* A hidden element reports a 0x0 rect at 0,0 — treat that as "gone" so
+       the spotlight never parks itself in the top-left corner. */
+    if (!rect.width || !rect.height) {
+        targetEl.classList.remove("tutorial-target");
+        if (step.target && (attempt || 0) < 25) {
+            setTimeout(function () { positionTutorialSpotlight(view, (attempt || 0) + 1); }, 120);
+            return;
+        }
+        hideSpot();
+        centerCard();
+        return;
+    }
+
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+
+    /* The hole can be bigger than the highlighted button so an open panel
+       is fully visible instead of being dimmed into oblivion. */
+    let holeEl = step.holeTarget ? document.querySelector(step.holeTarget) : null;
+    if (holeEl && holeEl !== targetEl) {
+        const hr = holeEl.getBoundingClientRect();
+        if (!hr.width || !hr.height) holeEl = null;
+    } else {
+        holeEl = null;
+    }
+
+    let hRect = holeEl ? holeEl.getBoundingClientRect() : rect;
+    if (step.holeExtra) {
+        const ex = document.querySelector(step.holeExtra);
+        if (ex) {
+            const er = ex.getBoundingClientRect();
+            if (er.width && er.height) {
+                const left = Math.min(hRect.left, er.left);
+                const top = Math.min(hRect.top, er.top);
+                const right = Math.max(hRect.right, er.right);
+                const bottom = Math.max(hRect.bottom, er.bottom);
+                hRect = { left: left, top: top, right: right, bottom: bottom,
+                          width: right - left, height: bottom - top };
+            }
+        }
+    }
+
+    const pad = holeEl ? 6 : 14;
+    const w = Math.min(hRect.width + pad * 2, vw);
+    const h = Math.min(hRect.height + pad * 2, vh);
+    const l = Math.max(0, hRect.left - pad);
+    const t = Math.max(0, hRect.top - pad);
+
+    if (spotlight) {
+        spotlight.style.display = "block";
+        spotlight.style.left = l + "px";
+        spotlight.style.top = t + "px";
+        spotlight.style.width = w + "px";
+        spotlight.style.height = h + "px";
+        spotlight.style.borderRadius = (holeEl ? 18 : Math.min(14, Math.max(8, rect.height / 3))) + "px";
+    }
+    if (ring) {
+        ring.style.display = "block";
+        ring.style.left = (rect.left - 3) + "px";
+        ring.style.top = (rect.top - 3) + "px";
+        ring.style.width = (rect.width + 6) + "px";
+        ring.style.height = (rect.height + 6) + "px";
+        ring.style.borderRadius = Math.min(10, Math.max(6, rect.height / 3)) + "px";
+    }
+
+    /* Click barriers: everything outside the hole is blocked so the user
+       cannot wander off during the walkthrough. The hole stays open so the
+       highlighted element is always clickable. */
+    const barrierSpecs = [
+        { left: 0, top: 0, width: vw, height: Math.max(0, t) },
+        { left: 0, top: t + h, width: vw, height: Math.max(0, vh - t - h) },
+        { left: 0, top: t, width: Math.max(0, l), height: h },
+        { left: l + w, top: t, width: Math.max(0, vw - l - w), height: h }
+    ];
+    barrierSpecs.forEach(function (b) {
+        if (b.width <= 0 || b.height <= 0) return;
+        const div = document.createElement("div");
+        div.className = "tutorial-barrier";
+        div.style.left = b.left + "px";
+        div.style.top = b.top + "px";
+        div.style.width = b.width + "px";
+        div.style.height = b.height + "px";
+        overlay.appendChild(div);
+    });
+
+    /* The instruction card must NEVER sit on top of the element the user
+       has to interact with. Try the screen edges first, then near the
+       target, and only accept a position that clears the hole. */
+    const cardW = card.offsetWidth || 340;
+    const cardH = card.offsetHeight || 280;
+    const gap = 14;
+    const margin = 16;
+
+    const clears = function (x, y) {
+        const fits = x >= -1 && y >= -1 && x + cardW <= vw + 1 && y + cardH <= vh + 1;
+        /* Only the interactive element must stay clear — a big revealed
+           panel (calendar, focus & music) may sit under the card. */
+        const outside = (x + cardW < rect.left - 6) || (x > rect.right + 6) ||
+                        (y + cardH < rect.top - 6) || (y > rect.bottom + 6);
+        return fits && outside;
+    };
+
+    const spots = [
+        { x: (vw - cardW) / 2, y: vh - cardH - margin },                 // bottom centre
+        { x: margin, y: vh - cardH - margin },                           // bottom left
+        { x: vw - cardW - margin, y: vh - cardH - margin },              // bottom right
+        { x: (vw - cardW) / 2, y: margin },                              // top centre
+        { x: margin, y: margin },                                        // top left
+        { x: vw - cardW - margin, y: margin },                           // top right
+        { x: rect.left + rect.width / 2 - cardW / 2, y: rect.top - cardH - gap },  // above target
+        { x: rect.left + rect.width / 2 - cardW / 2, y: rect.bottom + gap }      // below target
+    ];
+
+    let cardLeft = (vw - cardW) / 2;
+    let cardTop = vh - cardH - margin;
+    for (let i = 0; i < spots.length; i++) {
+        const s = spots[i];
+        const x = Math.max(margin, Math.min(s.x, vw - cardW - margin));
+        const y = Math.max(margin, Math.min(s.y, vh - cardH - margin));
+        if (clears(x, y)) { cardLeft = x; cardTop = y; break; }
+    }
+
+    card.style.left = cardLeft + "px";
+    card.style.top = cardTop + "px";
+    card.style.transform = "none";
+    card.style.width = "min(340px, 90vw)";
+}
+
+function setupTutorialWaitFor(view, step, attempt) {
+    /* Delegated on document (capture) instead of the element itself: the
+       day tabs are rebuilt by buildDayTabs(), which would destroy a
+       listener attached straight to the button. */
+    const handler = function (e) {
+        const t = e.target;
+        if (!t || typeof t.closest !== "function") return;
+        if (!t.closest(view.waitFor.selector)) return;
+        _tutorialWaitForResolved = true;
+        updateTutorialNextButton();
+        document.removeEventListener(view.waitFor.type, handler, true);
+        if (_tutorialInteractionHandler && _tutorialInteractionHandler.handler === handler) {
+            _tutorialInteractionHandler = null;
+        }
+        /* If this step opened a panel, the user must close it again before
+           the tutorial moves on — otherwise the app is left stuck open. */
+        if (_tutorialPhase === "action" && step.closeTarget) {
+            _tutorialPhase = "close";
+            setTimeout(function () { renderTutorialStep(); }, 260);
+        } else {
+            _tutorialPhase = "done";
+            setTimeout(function () { renderTutorialStep(); }, 120);
+        }
+    };
+
+    _tutorialInteractionHandler = { type: view.waitFor.type, handler: handler };
+    document.addEventListener(view.waitFor.type, handler, true);
+}
+
+/* The tutorial drives the scrolling: the page is frozen so the user cannot
+   wander off, and the highlighted element is scrolled into view for them.
+   The scroll is animated so it glides instead of teleporting. */
+function scrollTutorialTargetIntoView(targetEl) {
+    try {
+        const r = targetEl.getBoundingClientRect();
+        const vh = window.innerHeight;
+        const vw = window.innerWidth;
+        const off = r.top < 8 || r.left < 8 || r.bottom > vh - 8 || r.right > vw - 8;
+        if (!off) return false;
+        const cy = r.top + r.height / 2;
+        let el = targetEl.parentElement;
+        while (el && el !== document.body && el !== document.documentElement) {
+            const st = window.getComputedStyle(el);
+            if (/(auto|scroll|overlay)/.test(st.overflowY) && el.scrollHeight > el.clientHeight + 4) {
+                const er = el.getBoundingClientRect();
+                const to = el.scrollTop + (cy - (er.top + el.clientHeight / 2));
+                try { el.scrollTo({ top: to, behavior: "smooth" }); }
+                catch (e2) { el.scrollTop = to; }
+                return true;
+            }
+            el = el.parentElement;
+        }
+        try { window.scrollTo({ top: window.scrollY + (cy - vh / 2), behavior: "smooth" }); }
+        catch (e2) { window.scrollBy(0, cy - vh / 2); }
+        return true;
+    } catch (e) { return false; }
+}
+
+function lockTutorialScroll() {
+    if (_tutorialScrollLocked) return;
+    _tutorialScrollLocked = true;
+    try {
+        document.documentElement.classList.add("tutorial-lock");
+        document.body.classList.add("tutorial-lock");
+    } catch (e) {}
+
+    _tutorialWheelHandler = function (e) {
+        if (!isTutorialActive()) return;
+        const card = document.getElementById("tutorial-card");
+        if (card && card.contains(e.target)) return;
+        if (e.ctrlKey) return;
+        e.preventDefault();
+    };
+    _tutorialTouchHandler = function (e) {
+        if (!isTutorialActive()) return;
+        const card = document.getElementById("tutorial-card");
+        if (card && card.contains(e.target)) return;
+        e.preventDefault();
+    };
+    _tutorialKeyHandler = function (e) {
+        if (!isTutorialActive()) return;
+        const ae = document.activeElement;
+        const tag = ae && ae.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || (ae && ae.isContentEditable)) return;
+        if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].indexOf(e.key) >= 0) {
+            e.preventDefault();
+        }
+    };
+    /* Follow the tutorial's own smooth scroll so the spotlight glides with
+       the page instead of snapping after the scroll finishes. */
+    _tutorialScrollHandler = function () {
+        if (!isTutorialActive()) return;
+        try {
+            const overlay = document.getElementById("tutorial-overlay");
+            if (overlay) overlay.classList.add("tutorial-instant");
+            positionTutorialSpotlight(getTutorialView(TUTORIAL_STEPS[_tutorialIndex] || {}), 0, true);
+            clearTimeout(_tutorialScrollEndTimer);
+            _tutorialScrollEndTimer = setTimeout(function () {
+                try {
+                    const ov = document.getElementById("tutorial-overlay");
+                    if (ov) ov.classList.remove("tutorial-instant");
+                } catch (e) {}
+            }, 140);
+        } catch (e) {}
+    };
+    document.addEventListener("wheel", _tutorialWheelHandler, { passive: false });
+    document.addEventListener("touchmove", _tutorialTouchHandler, { passive: false });
+    document.addEventListener("keydown", _tutorialKeyHandler, { capture: true });
+    document.addEventListener("scroll", _tutorialScrollHandler, { capture: true, passive: true });
+}
+
+function unlockTutorialScroll() {
+    if (!_tutorialScrollLocked) return;
+    _tutorialScrollLocked = false;
+    try {
+        document.documentElement.classList.remove("tutorial-lock");
+        document.body.classList.remove("tutorial-lock");
+    } catch (e) {}
+    if (_tutorialWheelHandler) document.removeEventListener("wheel", _tutorialWheelHandler);
+    if (_tutorialTouchHandler) document.removeEventListener("touchmove", _tutorialTouchHandler);
+    if (_tutorialKeyHandler) document.removeEventListener("keydown", _tutorialKeyHandler, { capture: true });
+    if (_tutorialScrollHandler) document.removeEventListener("scroll", _tutorialScrollHandler, { capture: true });
+    _tutorialWheelHandler = null;
+    _tutorialTouchHandler = null;
+    _tutorialKeyHandler = null;
+    _tutorialScrollHandler = null;
+    clearTimeout(_tutorialScrollEndTimer);
+}
+
+function updateTutorialNextButton() {
+    const next = document.getElementById("tutorial-next-btn");
+    if (!next) return;
+    const step = TUTORIAL_STEPS[_tutorialIndex];
+    const view = getTutorialView(step);
+    if (view.waitFor && !_tutorialWaitForResolved) {
+        next.disabled = true;
+        next.textContent = "Do this first →";
+    } else {
+        next.disabled = false;
+        next.textContent = _tutorialIndex >= TUTORIAL_STEPS.length - 1 ? "Finish" : "Next";
+    }
+}
+
+/* Launch the walkthrough from Settings. The settings panel is closed first so
+   it cannot cover the first spotlighted element, and we wait for the app to
+   be rendered so the first step has something to aim at. */
+function startTutorialWalkthrough() {
+    try {
+        const panel = document.getElementById("app-settings-panel");
+        if (panel && panel.classList.contains("show")) toggleAppSettings(false, true);
+    } catch (e) {}
+    try {
+        const ai = document.getElementById("ai-chat-window");
+        if (ai && !ai.classList.contains("chat-hidden")) toggleChatWindow(false);
+    } catch (e) {}
+    whenAppReady(function () {
+        /* If a pending app-ready callback already opened the walkthrough,
+           continue it instead of restarting it from step 1. */
+        openTutorial(0, !isTutorialActive());
+    });
+}
+
+function openTutorial(startStep, force) {
+    const idx = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, Number(startStep) || 0));
     const el = document.getElementById("tutorial-overlay");
     if (!el) return;
+    const alreadyOpen = !el.classList.contains("hidden");
+    /* If the walkthrough is already running, never stomp it: the auto-start
+       and the Settings button can both fire, and restarting mid-step threw
+       the user out of the close phase. */
+    if (alreadyOpen && !force) return;
+    /* The changelog overlay covers the whole viewport, so it would swallow
+       every click the tutorial asks for. Hide it - closeTutorial() brings it
+       back once the tour is done. */
+    try {
+        const cl = document.getElementById("changelog-overlay");
+        if (cl && !cl.classList.contains("hidden")) {
+            cl.classList.add("hidden");
+            cl.setAttribute("aria-hidden", "true");
+        }
+    } catch (e) {}
+    _tutorialPhase = "action";
+    _tutorialIndex = idx;
     el.classList.remove("hidden");
     el.setAttribute("aria-hidden", "false");
+    lockTutorialScroll();
     renderTutorialStep();
 }
 
@@ -11913,6 +12433,13 @@ async function closeTutorial(completed) {
         el.classList.add("hidden");
         el.setAttribute("aria-hidden", "true");
     }
+    unlockTutorialScroll();
+    document.querySelectorAll(".tutorial-barrier").forEach(b => b.remove());
+    document.querySelectorAll(".tutorial-target").forEach(t => t.classList.remove("tutorial-target"));
+    if (_tutorialInteractionHandler) {
+        document.removeEventListener(_tutorialInteractionHandler.type, _tutorialInteractionHandler.handler, true);
+        _tutorialInteractionHandler = null;
+    }
     await saveDeviceConfig({
         openedFirstTime: false,
         tutorialCompleted: !!completed,
@@ -11921,7 +12448,6 @@ async function closeTutorial(completed) {
     
     try {
         const cfg = _deviceConfig || {};
-        // Only show changelog if user is signed in (has currentUser)
         const isSignedIn = typeof currentUser !== "undefined" && currentUser;
         if (isSignedIn && String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION)) {
             openChangelog();
@@ -11932,12 +12458,17 @@ async function closeTutorial(completed) {
 }
 
 function openChangelog() {
+    /* The walkthrough owns the screen while it runs - the changelog overlay
+       covers the whole viewport and would swallow the clicks the tutorial
+       asks for. closeTutorial() shows it once the tour is done. */
+    if (typeof isTutorialActive === "function" && isTutorialActive()) return;
     const el = document.getElementById("changelog-overlay");
     const body = document.getElementById("changelog-body");
     const title = document.getElementById("changelog-title");
     if (title) title.textContent = "Momento " + CHANGELOG_VERSION;
     if (body) {
         const cl = [
+            typeof CHANGELOG_10_1_0 !== "undefined" ? CHANGELOG_10_1_0 : null,
             typeof CHANGELOG_10_0_0 !== "undefined" ? CHANGELOG_10_0_0 : null,
             typeof CHANGELOG_9_4_2 !== "undefined" ? CHANGELOG_9_4_2 : null,
             typeof CHANGELOG_9_4_1 !== "undefined" ? CHANGELOG_9_4_1 : null,
@@ -11974,6 +12505,7 @@ async function closeChangelog() {
         showedCL8_1: true,
         showedCL9_4_2: true,
         showedCL10_0: true,
+        showedCL10_1: true,
         changelogVersionShown: CHANGELOG_VERSION
     };
     await saveDeviceConfig(patch);
@@ -12403,11 +12935,14 @@ function bindOnboardingUi() {
     const skip = document.getElementById("tutorial-skip-btn");
     const prev = document.getElementById("tutorial-prev-btn");
     const next = document.getElementById("tutorial-next-btn");
+    const close = document.getElementById("tutorial-close-btn");
     const ok = document.getElementById("changelog-ok-btn");
     if (skip) skip.onclick = () => closeTutorial(true);
+    if (close) close.onclick = () => closeTutorial(true);
     if (prev) prev.onclick = () => {
         if (_tutorialIndex > 0) {
             _tutorialIndex -= 1;
+            _tutorialPhase = "action";
             renderTutorialStep();
             saveDeviceConfig({ tutorialStep: _tutorialIndex });
         }
@@ -12417,6 +12952,7 @@ function bindOnboardingUi() {
             closeTutorial(true);
         } else {
             _tutorialIndex += 1;
+            _tutorialPhase = "action";
             renderTutorialStep();
             saveDeviceConfig({ tutorialStep: _tutorialIndex });
         }
@@ -12448,6 +12984,10 @@ function tryOfflineCloudProfile(force) {
 
 window.addEventListener("online", () => {
     try {
+        /* A previous attempt may have been dropped because the database was
+           busy - clear the backoff and push the latest state again. */
+        _remoteSaveRetryCount = 0;
+        if (_remoteSaveRetryTimer) { clearTimeout(_remoteSaveRetryTimer); _remoteSaveRetryTimer = 0; }
         if (currentUser && typeof saveData === "function") saveData();
     } catch (e) {}
 });
@@ -12868,14 +13408,14 @@ function bindSettingsDirtyListeners() {
 function applyVolumesToRuntime(s) {
     try {
         const v = (s && s.volumes) || {};
-        window._voiceVolume = Math.max(0, Math.min(1, (Number(v.voice) || 100) / 100));
+        window._voiceVolume = Math.max(0, (Number(v.voice) || 100) / 100);
     } catch (e) { window._voiceVolume = 1; }
 
     try {
         const musicPct = (s.volumes && s.volumes.music != null) ? Number(s.volumes.music) : 100;
         
         const base = 0.4;
-        _musicVolume = Math.max(0, Math.min(1, base * (musicPct / 100)));
+        _musicVolume = Math.max(0, base * (musicPct / 100));
         if (typeof setMusicVolume === "function") {
             
         }
@@ -12885,7 +13425,7 @@ function applyVolumesToRuntime(s) {
         });
         if (typeof setYouTubePlayerVolume === "function") setYouTubePlayerVolume(_musicVolume);
         const npVol = document.getElementById("np-volume");
-        if (npVol) npVol.value = Math.round(Math.min(100, musicPct));
+        if (npVol) npVol.value = Math.round(musicPct);
     } catch (e) {}
 }
 
@@ -13083,6 +13623,14 @@ function populateAppSettingsUi() {
             el.addEventListener("input", () => {
                 const n = document.getElementById("vol-" + k + "-num");
                 if (n) n.textContent = el.value + "%";
+                /* Apply the volume change immediately so the mixer is live,
+                   not just on settings save. */
+                try {
+                    const s = getAppSettings();
+                    if (s && s.volumes) s.volumes[k] = Number(el.value);
+                    applyVolumesToRuntime(s);
+                    markSettingsDirty();
+                } catch (e) {}
             });
         }
     });
@@ -13273,6 +13821,7 @@ function initNpDrag() {
 try {
     window._appSettings = loadAppSettings();
     applyVolumesToRuntime(window._appSettings);
+    try { ensureQuestsState(); } catch (e) {}
     try { applyOldManMode(); } catch (e) {}
     if (window.electronAPI && typeof window.electronAPI.applyStartupPrefs === "function") {
         window.electronAPI.applyStartupPrefs({
@@ -13285,6 +13834,36 @@ try {
     setTimeout(initNpDrag, 500);
 } catch (e) {}
 
+/* The tutorial must not start before the app has actually painted — the
+   day tabs, the task list and the main card all have to exist and have a
+   real size, otherwise the first spotlight lands on nothing. */
+function isAppRendered() {
+    try {
+        if (document.body.classList.contains("auth-visible")) return false;
+        const card = document.getElementById("main-card");
+        const tabs = document.getElementById("day-tabs-container");
+        if (!card || !tabs) return false;
+        if (!tabs.querySelector(".day-tab")) return false;
+        const r = card.getBoundingClientRect();
+        if (!r.height || r.height < 40) return false;
+        return true;
+    } catch (e) { return false; }
+}
+
+/* Poll until the app is ready, then run the callback. The timeout is a
+   safety net so the tutorial always eventually appears. */
+function whenAppReady(cb, timeoutMs) {
+    const deadline = Date.now() + (timeoutMs || 10000);
+    const tick = function () {
+        if (isAppRendered() || Date.now() > deadline) {
+            try { cb(); } catch (e) { console.warn("tutorial start failed", e); }
+            return;
+        }
+        setTimeout(tick, 120);
+    };
+    tick();
+}
+
 async function runDeviceOnboarding() {
     try { if (tryOfflineCloudProfile()) {  } } catch (e) {}
     bindOnboardingUi();
@@ -13295,7 +13874,8 @@ async function runDeviceOnboarding() {
     const needCl = String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION);
 
     if (needTutorial) {
-        openTutorial(cfg.tutorialStep || 0);
+        /* Wait for the app to finish rendering, then start the walkthrough. */
+        whenAppReady(function () { openTutorial(cfg.tutorialStep || 0); });
         return;
     }
     if (needCl) {
@@ -13638,7 +14218,7 @@ setTimeout(bindMusicBetaTooltip, 800);
 (function setupVersionWatermark() {
     /* Single source of truth: package.json. No version bumping here — the
        watermark always shows the real app version. */
-    var FALLBACK = "10.0.0";
+    var FALLBACK = "10.1.0";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");
@@ -16319,6 +16899,12 @@ try {
         st.hide();
     });
     window.addEventListener("resize", () => { if (_fxSelectOpen) _fxSelectOpen.hide(); });
+    window.addEventListener("resize", () => {
+        const el = document.getElementById("tutorial-overlay");
+        if (el && !el.classList.contains("hidden")) {
+            try { positionTutorialSpotlight(getTutorialView(TUTORIAL_STEPS[_tutorialIndex] || {})); } catch (e) {}
+        }
+    });
     window.addEventListener("scroll", () => { if (_fxSelectOpen) _fxSelectOpen.hide(); }, true);
     document.addEventListener("keydown", (e) => {
         if (e.key === "Escape" && _fxSelectOpen) {

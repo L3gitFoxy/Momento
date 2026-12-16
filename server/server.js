@@ -83,6 +83,7 @@ const DEFAULT_DEVICE_CONFIG = {
   tutorialStep: 0,
   showedCL6_2: false,
   showedCL10_0: false,
+  showedCL10_1: false,
   changelogVersionShown: null
 };
 
