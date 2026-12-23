@@ -14,8 +14,7 @@
   <a href="docs/CHANGELOG.md">Changelog</a>
 </p>
 
----
-
+***
 ## What is Momento?
 
 Momento turns a weekly plan into something worth opening every morning. You block your day, check tasks off for XP, climb ranks, open crates for cosmetics and boosters, and optionally let AI fill the gaps around fixed commitments (school, work, gym).
@@ -89,7 +88,7 @@ Momento/
 ## Scripts
 
 | Command | Purpose |
-|--------|---------|
+|-|-|
 | `npm start` | Run Electron against this folder |
 | `npm run build:win` | Build Windows installer (no publish) |
 | `npm run release:publish` | Prepare notes + build (CI uses `--publish never` then `gh release create`) |
@@ -106,6 +105,5 @@ Momento/
 
 See [LICENSE](LICENSE).
 
----
-
+***
 **Plan the day. Play the day.**

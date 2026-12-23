@@ -97,6 +97,7 @@ function setupAuthStateListener() {
                         showToast(`Error creating profile: ${insertError.message}`, 'error');
                     } else {
                         console.log('[Auth] New user profile created.');
+                        _remoteReady = true;
                         applyProfileData(defaultAppData);
                         _authProfileHydrated = true;
                         _authHydratedUserId = session.user.id;
@@ -113,6 +114,7 @@ function setupAuthStateListener() {
                         showToast(`Error loading profile: ${fetchError.message}`, 'error');
                     }
                 } else if (profileData) {
+                    _remoteReady = true;
                     applyProfileData(profileData.app_data);
                     console.log('[Auth] User profile loaded.');
                     _authProfileHydrated = true;
@@ -268,6 +270,7 @@ function getDefaultAppData() {
         todos: [],
         calendarEvents: [],
         dismissedMissedEvents: [],
+        missedEventAnswers: {},
         focusLog: {},
         questStats: {},
         todoSlotBonus: 0,
@@ -1557,10 +1560,6 @@ function countScheduleBlocks(schedules) {
     return n;
 }
 
-/* "Meaningful" means: this payload holds user data worth keeping.
-   Every persisted field has to count, otherwise a payload that only contains
-   (say) calendar events or focus history looks "empty" and gets thrown away —
-   which is what made the app look like it randomly reset itself. */
 function isMeaningfulAppData(obj) {
     if (!obj || typeof obj !== "object") return false;
     if (Number(obj.xp) > 0) return true;
@@ -1578,11 +1577,6 @@ function isMeaningfulAppData(obj) {
     if (obj.notes && typeof obj.notes === "object" && Object.values(obj.notes).some(v => String(v || "").trim())) return true;
     if (obj.presets && typeof obj.presets === "object" && Object.keys(obj.presets).length > 0) return true;
     if (obj.focusLog && typeof obj.focusLog === "object" && Object.values(obj.focusLog).some(v => Number(v) > 0)) return true;
-    if (obj.quests && typeof obj.quests === "object" &&
-        ((Array.isArray(obj.quests.daily) && obj.quests.daily.length > 0) ||
-         (Array.isArray(obj.quests.weekly) && obj.quests.weekly.length > 0))) return true;
-    if (obj.questStats && typeof obj.questStats === "object" && Object.keys(obj.questStats).length > 0) return true;
-    if (obj.widgetLayout && typeof obj.widgetLayout === "object" && Object.keys(obj.widgetLayout).length > 0) return true;
     if (obj.dayClaims && typeof obj.dayClaims === "object" && Object.keys(obj.dayClaims).length > 0) return true;
     if (obj.activeBooster) return true;
     if (String(obj.customRankTitle || "").trim()) return true;
@@ -1606,12 +1600,34 @@ function readLocalUserPayload(username) {
     }
 }
 
-/* ------------------------------------------------------------------
-   Merge two app-data payloads without losing anything.
-   The browser copy and the server/file copy can drift apart (a save that
-   was interrupted, a second device, an offline session). Whichever side
-   holds the real data for a field wins; empty never overwrites filled.
-   ------------------------------------------------------------------ */
+const NEWER_WINS_KEYS = ["xp", "streak", "totalTasksCompleted", "crateKeys", "cratesOpened", "todoSlotBonus",
+    "schedules", "notes", "presets", "todos", "calendarEvents", "dismissedMissedEvents", "missedEventAnswers",
+    "crateHistory", "boosterInventory", "crateUnlocks", "rewardsUnlocked", "quests", "widgetLayout",
+    "themeAliases", "activeCosmetics", "hiddenBuiltInPresets", "dayClaims", "lastCompletedDate", "lastResetWeek",
+    "activeBooster", "builtInPresetsRemoved", "appliedRoutine", "theme", "themeId", "preferredChime",
+    "customRankTitle", "profileFlair", "completionLog"];
+
+function maxCounts(a, b) {
+    const A = (a && typeof a === "object") ? a : {};
+    const B = (b && typeof b === "object") ? b : {};
+    const out = {};
+    Object.keys(A).concat(Object.keys(B)).forEach(k => {
+        const x = A[k], y = B[k];
+        if ((x && typeof x === "object") || (y && typeof y === "object")) { out[k] = maxCounts(x, y); return; }
+        out[k] = Math.max(Number(x) || 0, Number(y) || 0);
+    });
+    return out;
+}
+
+function orBlockDone(target, other) {
+    if (!target || !other || typeof target !== "object" || typeof other !== "object") return;
+    Object.keys(other).forEach(day => {
+        const t = target[day], o = other[day];
+        if (!Array.isArray(t) || !Array.isArray(o) || t.length !== o.length) return;
+        t.forEach((b, i) => { if (b && o[i] && o[i].completed) b.completed = true; });
+    });
+}
+
 function mergeAppData(local, remote) {
     const out = Object.assign({}, local || {}, remote || {});
     const L = local || {};
@@ -1626,27 +1642,22 @@ function mergeAppData(local, remote) {
         const bv = Array.isArray(b) ? b : [];
         if (!av.length) return bv;
         if (!bv.length) return av;
-        // Union by id when possible so an item added on one side survives.
         const seen = new Set();
         const merged = [];
         av.concat(bv).forEach(item => {
-            const key = (item && item.id != null) ? "id:" + item.id : null;
+            const key = (item && typeof item === "object" && item.id != null)
+                ? "id:" + item.id
+                : "v:" + JSON.stringify(item);
             if (key && seen.has(key)) return;
             if (key) seen.add(key);
             merged.push(item);
         });
         return merged;
     };
-    /* Schedule blocks and preset entries have NO id, so the id-union above
-       cannot dedupe them: it simply appends the second copy and the day
-       repeats itself ("my preset is duplicated, then it starts over again").
-       These lists are "one whole list wins", never a union. Identical blocks
-       inside the winning copy are collapsed as well, so data that was already
-       corrupted on disk is cleaned up on the next load. */
     const blockList = (a, b) => {
         const av = Array.isArray(a) ? a : [];
         const bv = Array.isArray(b) ? b : [];
-        const chosen = av.length ? av : bv;          // the live browser copy wins
+        const chosen = av.length ? av : bv;
         const seen = new Set();
         const out = [];
         chosen.forEach(item => {
@@ -1678,8 +1689,6 @@ function mergeAppData(local, remote) {
         });
         return outObj;
     };
-    /* Lists of plain strings (hidden built-in preset names) must not double up
-       either - the id-union cannot dedupe them. */
     const strList = (a, b) => {
         const av = Array.isArray(a) ? a : [];
         const bv = Array.isArray(b) ? b : [];
@@ -1700,12 +1709,13 @@ function mergeAppData(local, remote) {
     out.todos = arr(L.todos, R.todos);
     out.calendarEvents = arr(L.calendarEvents, R.calendarEvents);
     out.dismissedMissedEvents = arr(L.dismissedMissedEvents, R.dismissedMissedEvents);
+    out.missedEventAnswers = obj(L.missedEventAnswers, R.missedEventAnswers);
     out.crateHistory = arr(L.crateHistory, R.crateHistory);
     out.boosterInventory = arr(L.boosterInventory, R.boosterInventory);
     out.crateUnlocks = arr(L.crateUnlocks, R.crateUnlocks);
     out.rewardsUnlocked = arr(L.rewardsUnlocked, R.rewardsUnlocked);
-    out.focusLog = obj(L.focusLog, R.focusLog);
-    out.questStats = obj(L.questStats, R.questStats);
+    out.focusLog = maxCounts(L.focusLog, R.focusLog);
+    out.questStats = maxCounts(L.questStats, R.questStats);
     out.dayClaims = obj(L.dayClaims, R.dayClaims);
     out.widgetLayout = obj(L.widgetLayout, R.widgetLayout);
     out.themeAliases = obj(L.themeAliases, R.themeAliases);
@@ -1713,7 +1723,6 @@ function mergeAppData(local, remote) {
     out.personalization = obj(L.personalization, R.personalization);
     out.activeCosmetics = arr(L.activeCosmetics, R.activeCosmetics);
     out.hiddenBuiltInPresets = strList(L.hiddenBuiltInPresets, R.hiddenBuiltInPresets);
-    /* The live browser copy decides whether the built-in presets exist. */
     if (L.builtInPresetsRemoved !== undefined) out.builtInPresetsRemoved = !!L.builtInPresetsRemoved;
     else if (R.builtInPresetsRemoved !== undefined) out.builtInPresetsRemoved = !!R.builtInPresetsRemoved;
     if (!out.activeBooster && R.activeBooster) out.activeBooster = R.activeBooster;
@@ -1721,6 +1730,20 @@ function mergeAppData(local, remote) {
     if (!L.profileFlair && R.profileFlair) out.profileFlair = R.profileFlair;
     if (!L.lastCompletedDate && R.lastCompletedDate) out.lastCompletedDate = R.lastCompletedDate;
     if (!L.lastResetWeek && R.lastResetWeek) out.lastResetWeek = R.lastResetWeek;
+    const lt = Number(L.savedAt) || 0, rt = Number(R.savedAt) || 0;
+    const lFull = isMeaningfulAppData(L), rFull = isMeaningfulAppData(R);
+    if (lFull !== rFull) {
+        const full = lFull ? L : R;
+        NEWER_WINS_KEYS.forEach(k => { if (full[k] !== undefined && full[k] !== null) out[k] = full[k]; });
+        out.savedAt = Math.max(lt, rt);
+        return out;
+    }
+    if (lt || rt) {
+        const winner = rt > lt ? R : L;
+        NEWER_WINS_KEYS.forEach(k => { if (winner[k] !== undefined && winner[k] !== null) out[k] = winner[k]; });
+        orBlockDone(out.schedules, rt > lt ? L.schedules : R.schedules);
+    }
+    out.savedAt = Math.max(lt, rt);
     return out;
 }
 
@@ -1728,16 +1751,19 @@ function applyProfileData(parsed) {
     if (!parsed || typeof parsed !== "object") return;
     try {
         if (!isMeaningfulAppData(parsed) && isMeaningfulAppData(typeof data !== "undefined" ? data : null)) {
+            console.warn("[applyProfileData] kept local data, cloud payload was empty");
+            return;
+        }
+    } catch (e) {}
+    try {
+        if (!isMeaningfulAppData(parsed) && isMeaningfulAppData(typeof data !== "undefined" ? data : null)) {
             console.warn("[applyProfileData] ignored empty profile payload to protect local data");
             return;
         }
     } catch (e) {}
-    /* Merge instead of replace: the browser copy and the server/file copy can
-       hold different pieces of the user's data. Replacing one with the other
-       is what made saved work disappear. */
-    const merged = (typeof mergeAppData === "function")
-        ? mergeAppData(typeof data !== "undefined" ? data : {}, parsed)
-        : parsed;
+    const stored = currentUser ? readLocalUserPayload(currentUser) : null;
+    const base = stored ? mergeAppData(data, stored) : data;
+    const merged = mergeAppData(base, parsed);
     if (typeof applyAppDataObject === "function") {
         applyAppDataObject(merged);
     } else {
@@ -1757,6 +1783,7 @@ function applyProfileData(parsed) {
         data.calendarEvents = Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents : [];
         data.dismissedMissedEvents = Array.isArray(parsed.dismissedMissedEvents) ? parsed.dismissedMissedEvents : (data.dismissedMissedEvents || []);
         data.dismissedMissedEvents = Array.isArray(parsed.dismissedMissedEvents) ? parsed.dismissedMissedEvents : (data.dismissedMissedEvents || []);
+        data.missedEventAnswers = (parsed.missedEventAnswers && typeof parsed.missedEventAnswers === "object") ? parsed.missedEventAnswers : (data.missedEventAnswers || {});
         if (parsed.sfxEnabled !== undefined) data.sfxEnabled = !!parsed.sfxEnabled;
         if (parsed.levelUpSoundEnabled !== undefined) data.levelUpSoundEnabled = !!parsed.levelUpSoundEnabled;
         if (parsed.confettiEnabled !== undefined) data.confettiEnabled = !!parsed.confettiEnabled;
@@ -1768,6 +1795,7 @@ function applyProfileData(parsed) {
         data.boosterInventory = Array.isArray(parsed.boosterInventory) ? parsed.boosterInventory : [];
         data.activeBooster = parsed.activeBooster || null;
         data.crateUnlocks = Array.isArray(parsed.crateUnlocks) ? parsed.crateUnlocks : [];
+        data.completionLog = (parsed.completionLog && typeof parsed.completionLog === "object") ? parsed.completionLog : {};
 
         data.widgetLayout = (parsed.widgetLayout && typeof parsed.widgetLayout === 'object') ? parsed.widgetLayout : {};
         data.rewardsUnlocked = Array.isArray(parsed.rewardsUnlocked) ? parsed.rewardsUnlocked : [];
@@ -1776,14 +1804,13 @@ function applyProfileData(parsed) {
         data.hiddenBuiltInPresets = Array.isArray(parsed.hiddenBuiltInPresets)
             ? parsed.hiddenBuiltInPresets
             : [];
-        /* Built-in presets are removed unless the user restores them. */
         data.builtInPresetsRemoved = parsed.builtInPresetsRemoved !== undefined
             ? !!parsed.builtInPresetsRemoved
             : true;
     }
     syncBuiltInPresets();
     ensureDays();
-    saveData();
+    saveData(true);
 }
 
 function finishAuth() {
@@ -1819,8 +1846,6 @@ function finishAuth() {
         checkAutoWeeklyReset();
         ensureDays();
         applySavedTheme();
-        /* Ensure every app screen starts closed (one visibility contract:
-           closed = .hidden, open = .show without .hidden). */
         ["crates-page", "boosters-page", "calendar-page", "timeline-page", "music-page",
          "todo-drawer", "app-settings-panel", "quests-panel"].forEach(id => {
             const el = document.getElementById(id);
@@ -1846,8 +1871,6 @@ function finishAuth() {
         console.error(e);
     }
 
-    // Show the version changelog after signing in if it wasn't shown on the
-    // sign-in screen (e.g. fresh v10 install, or version bumped while signed out).
     try {
         const cfg = _deviceConfig || DEFAULT_DEVICE_CONFIG;
         const needCl = String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION);
@@ -1949,9 +1972,6 @@ async function bootstrapAuth() {
 
     if (hasLocalAccount) {
         currentUser = localSession.username;
-        /* Restore the account's browser copy before anything else. If this is
-           skipped the app boots empty and the first save wipes the stored
-           data — the classic "random reset". */
         try { loadData(); } catch (e) { console.warn("[Bootstrap] local load failed", e); }
         try {
             
@@ -1964,11 +1984,11 @@ async function bootstrapAuth() {
                         signal: AbortSignal.timeout(3000),
                     });
                     if (res.ok) {
+                        _remoteReady = true;
                         const body = await res.json().catch(() => null);
                         if (body && body.data) {
                             _serverHasData = isMeaningfulAppData(body.data);
-                            /* Pull the browser copy first so the merge keeps
-                               anything the server copy is missing. */
+                            _remoteReady = true;
                             loadData();
                             applyProfileData(body.data);
                             finishAuth();
@@ -2025,6 +2045,7 @@ async function bootstrapAuth() {
                         showAuthScreen();
                         return false;
                     }
+                    _remoteReady = true;
                     applyProfileData(defaultAppData);
                 } else if (fetchError) {
                     console.error("[Bootstrap] Error fetching profile:", fetchError.message);
@@ -2038,6 +2059,7 @@ async function bootstrapAuth() {
                     return false;
                 } else if (profileData) {
                     _serverHasData = isMeaningfulAppData(profileData.app_data);
+                    _remoteReady = true;
                     loadData();
                     applyProfileData(profileData.app_data);
                 }
@@ -2051,8 +2073,6 @@ async function bootstrapAuth() {
 
     if (tryOfflineCloudProfile()) return true;
 
-    /* No account at all: still restore whatever this browser has, so a guest
-       session keeps its schedule/todos instead of booting empty. */
     try { loadData(); } catch (e) { console.warn("[Bootstrap] guest load failed", e); }
     showAuthScreen();
     return false;
@@ -2167,10 +2187,6 @@ let scratchPresetData = {};
 let activeBuilderDay = "Monday";
 
 document.addEventListener("DOMContentLoaded", async () => {
-    /* AI conversation memory must not survive a restart: wipe it the moment
-       this tab / Electron window (re)loads, so the assistant always starts
-       with a blank slate. sessionStorage usually does this on its own, but
-       clearing it here makes the behaviour explicit and guaranteed. */
     try { sessionStorage.removeItem(AI_CONTEXT_KEY); } catch (e) {}
     updateAiContextUi();
 
@@ -2186,8 +2202,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("music-quick-open")?.addEventListener("click", openMusicPage);
     document.getElementById("np-music-open")?.addEventListener("click", openMusicPage);
 
-    /* The preset manager and its dropdowns must be populated even before the
-       auth flow finishes, otherwise the sidebar shows an empty preset list. */
     try { populatePresetMenus(); } catch (e) {}
     try { renderPresetsManager(); } catch (e) {}
 
@@ -2368,10 +2382,6 @@ function confirmCopyDayTo(targetDay) {
 window.closeCopyDayModal = closeCopyDayModal;
 window.confirmCopyDayTo = confirmCopyDayTo;
 
-// Uncheck every completed block in the week that lapsed.
-// XP is intentionally kept (that is the app's existing behaviour), but the
-// checkboxes, per-block XP flags and per-slot claim records are cleared so
-// the new week starts fresh instead of showing everything already ticked.
 function uncheckAllBlocksForNewWeek() {
     let cleared = 0;
     DAYS.forEach((day) => {
@@ -2386,7 +2396,6 @@ function uncheckAllBlocksForNewWeek() {
             blk.keyGenerated = false;
         });
     });
-    // Fresh claim records so crate keys can roll again this week.
     if (data.dayClaims && typeof data.dayClaims === "object") {
         Object.keys(data.dayClaims).forEach((k) => {
             const rec = data.dayClaims[k];
@@ -2448,6 +2457,7 @@ function convertPreset(preset) {
 
 function applyAppDataObject(parsed) {
     const defaults = getDefaultAppData();
+    data.savedAt = Number(parsed.savedAt) || 0;
     data.schedules = parsed.schedules || {};
     data.notes = parsed.notes || {};
     data.presets = parsed.presets || {};
@@ -2469,6 +2479,7 @@ function applyAppDataObject(parsed) {
         data.themeAliases = (parsed.themeAliases && typeof parsed.themeAliases === "object") ? parsed.themeAliases : {};
         data.calendarEvents = Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents : [];
         data.dismissedMissedEvents = Array.isArray(parsed.dismissedMissedEvents) ? parsed.dismissedMissedEvents : (data.dismissedMissedEvents || []);
+        data.missedEventAnswers = (parsed.missedEventAnswers && typeof parsed.missedEventAnswers === "object") ? parsed.missedEventAnswers : (data.missedEventAnswers || {});
         if (parsed.sfxEnabled !== undefined) data.sfxEnabled = !!parsed.sfxEnabled;
         if (parsed.levelUpSoundEnabled !== undefined) data.levelUpSoundEnabled = !!parsed.levelUpSoundEnabled;
         if (parsed.confettiEnabled !== undefined) data.confettiEnabled = !!parsed.confettiEnabled;
@@ -2480,6 +2491,7 @@ function applyAppDataObject(parsed) {
         data.boosterInventory = Array.isArray(parsed.boosterInventory) ? parsed.boosterInventory : [];
         data.activeBooster = parsed.activeBooster || null;
         data.crateUnlocks = Array.isArray(parsed.crateUnlocks) ? parsed.crateUnlocks : [];
+        data.completionLog = (parsed.completionLog && typeof parsed.completionLog === "object") ? parsed.completionLog : {};
     let ct = (parsed.clockTheme && typeof parsed.clockTheme === "string") ? parsed.clockTheme : null;
     if (!ct) { try { ct = localStorage.getItem("MOMENTO_CLOCK_THEME"); } catch (e) {} }
     data.clockTheme = ct || defaults.clockTheme || "plain";
@@ -2541,8 +2553,6 @@ function loadData() {
             let saved = localStorage.getItem(key) || localStorage.getItem(profileKey);
             if (saved) {
                 const parsed = JSON.parse(saved);
-                /* Merge with whatever is already in memory so a partial
-                   browser copy cannot wipe the richer in-memory state. */
                 applyAppDataObject(typeof mergeAppData === "function" ? mergeAppData(data, parsed) : parsed);
                 loadedOk = true;
             } else {
@@ -2577,28 +2587,23 @@ function loadData() {
             if (typeof updateClock === "function") updateClock();
         }
     } catch (e) {}
-    /* Persist only what we actually loaded. Writing defaults back over a
-       missing/partial copy is what made data disappear on reload. */
     if (loadedOk) {
-        try { saveData(); } catch (e) {}
+        try { saveData(true); } catch (e) {}
     }
 }
 
-/* ------------------------------------------------------------------
-   Save pipeline
-   ------------------------------------------------------------------
-   saveData() used to fire an async PUT on every call. Because several
-   calls can be in flight at once, an OLD payload could land on the
-   server AFTER a newer one — the app then loaded that stale copy and
-   looked like it had "randomly reset".
-
-   Now every remote write goes through one queue, so the last write
-   always wins, and an empty payload can never overwrite real data.
-   Remote writes are also coalesced - see enqueueRemoteSave below.
-   ------------------------------------------------------------------ */
 let _saveQueue = Promise.resolve();
 let _saveQueued = 0;
 let _serverHasData = false;
+let _remoteReady = false;
+
+function withTimeout(promise, ms, label) {
+    let timer = 0;
+    const limit = new Promise(function (_, reject) {
+        timer = setTimeout(function () { reject(new Error(label + " timed out after " + ms + "ms")); }, ms);
+    });
+    return Promise.race([Promise.resolve(promise), limit]).finally(function () { clearTimeout(timer); });
+}
 
 function enqueueRemoteSave(task) {
     _saveQueued++;
@@ -2610,32 +2615,18 @@ function enqueueRemoteSave(task) {
     return _saveQueue;
 }
 
-/* ------------------------------------------------------------------
-   Remote writes are COALESCED and failures are classified.
-   The app calls saveData() from ~120 places (every note keystroke,
-   every block toggle, every tutorial click). Firing one full-payload
-   UPDATE per call flooded the database until it answered "canceling
-   statement due to statement timeout" - with an error toast for each
-   failure. A burst of changes now results in ONE write once things go
-   quiet, and transient server hiccups are retried silently.
-   ------------------------------------------------------------------ */
 const REMOTE_SAVE_DEBOUNCE_MS = 1200;
 let _remoteSaveTimer = 0;
-let _remoteSavePending = null;     /* { kind, snapshot } */
+let _remoteSavePending = null;
 let _remoteSaveRetryCount = 0;
 let _remoteSaveRetryTimer = 0;
 let _lastCloudErrorToast = 0;
 
-/* A statement timeout / deadlock / overloaded database is a transient
-   server condition, not a lost save: the local copy is already written.
-   These must never raise an error toast - they are retried quietly. */
 function isTransientSyncError(msg) {
     const s = String(msg || "").toLowerCase();
     return /statement timeout|canceling statement|deadlock|too many connections|connection reset|socket hang up|overload|service unavailable|try again|timeout|timed out|pg_canceled|57p01|53300/.test(s);
 }
 
-/* One error toast every 30 seconds at most - a failing sync must never
-   bury the screen in identical popups. */
 function showSyncErrorToast(msg) {
     const now = Date.now();
     if (now - _lastCloudErrorToast < 30000) return;
@@ -2657,7 +2648,16 @@ function flushRemoteSave() {
     enqueueRemoteSave(async () => { await runRemoteSave(job.kind, job.snapshot); });
 }
 
-/* Retry a transient failure with a growing backoff, silently. */
+function flushRemoteSaveNow() {
+    if (!_remoteSaveTimer) return;
+    clearTimeout(_remoteSaveTimer);
+    flushRemoteSave();
+}
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushRemoteSaveNow();
+});
+window.addEventListener("pagehide", flushRemoteSaveNow);
+
 function scheduleRemoteRetry(kind, snapshot) {
     if (_remoteSaveRetryTimer) clearTimeout(_remoteSaveRetryTimer);
     _remoteSaveRetryCount++;
@@ -2702,12 +2702,19 @@ async function runRemoteSave(kind, snapshot) {
         return;
     }
 
-    /* Cloud (Supabase) */
     try {
-        const { error: supabaseError } = await supabaseClient
-            .from("profiles")
-            .update({ app_data: snapshot })
-            .eq("id", currentUser);
+        const _t0 = performance.now();
+        const _kb = Math.round(JSON.stringify(snapshot).length / 1024);
+        console.log("[saveData] cloud write starting, " + _kb + " KB");
+        if (_kb > 1024) {
+            const biggest = Object.entries(snapshot).map(function (kv) {
+                return [kv[0], Math.round(JSON.stringify(kv[1]).length / 1024) + " KB"];
+            }).sort(function (a, b) { return parseInt(b[1], 10) - parseInt(a[1], 10); }).slice(0, 5);
+            console.warn("[saveData] biggest parts of your data:", biggest);
+        }
+        const { error: supabaseError } = await withTimeout(
+            supabaseClient.from("profiles").update({ app_data: snapshot }).eq("id", currentUser),
+            20000, "cloud save");
 
         if (supabaseError) {
             const msg = String(supabaseError.message || supabaseError);
@@ -2717,8 +2724,6 @@ async function runRemoteSave(kind, snapshot) {
                 return;
             }
             if (isTransientSyncError(msg)) {
-                /* The database was busy - the local save is safe, so retry
-                   quietly instead of shouting at the user. */
                 window._cloudSyncPending = true;
                 console.warn("[saveData] cloud busy, retrying:", msg);
                 scheduleRemoteRetry("cloud", snapshot);
@@ -2728,6 +2733,7 @@ async function runRemoteSave(kind, snapshot) {
             showSyncErrorToast(msg);
             return;
         }
+        console.log("[saveData] cloud write finished in " + Math.round(performance.now() - _t0) + " ms");
         _serverHasData = isMeaningfulAppData(snapshot);
         window._cloudSyncPending = false;
         _remoteSaveRetryCount = 0;
@@ -2739,7 +2745,7 @@ async function runRemoteSave(kind, snapshot) {
             console.warn("[saveData] offline, cloud sync deferred", msg);
             return;
         }
-        if (isTransientSyncError(msg)) {
+        if (isTransientSyncError(msg) || /timed out/i.test(msg)) {
             window._cloudSyncPending = true;
             console.warn("[saveData] cloud busy, retrying:", msg);
             scheduleRemoteRetry("cloud", snapshot);
@@ -2750,17 +2756,31 @@ async function runRemoteSave(kind, snapshot) {
     }
 }
 
-/* A payload that carries no user data must never replace a payload that
-   does — that is the classic "my data vanished" bug. */
 function shouldSkipRemoteSave(payloadObj) {
+    if (!_remoteReady) { console.warn("[saveData] server copy not read yet, cloud write skipped"); return true; }
     if (!_serverHasData) return false;
     if (isMeaningfulAppData(payloadObj)) return false;
     console.warn("[saveData] skipped remote save: payload had no user data");
     return true;
 }
 
-async function saveData() {
+async function saveData(isLoad) {
     try {
+        const storeKey = currentUser ? ("momento_user_data_" + currentUser) : STORAGE_KEY;
+        if (!isMeaningfulAppData(data)) {
+            let prev = null;
+            try { prev = localStorage.getItem(storeKey); } catch (e) {}
+            if (prev && isMeaningfulAppData(JSON.parse(prev))) {
+                console.warn("[saveData] refused to overwrite saved data with an empty payload");
+                return;
+            }
+        }
+        if (isLoad !== true) data.savedAt = Date.now();
+        ["crateUnlocks", "activeCosmetics", "rewardsUnlocked", "dismissedMissedEvents"].forEach(function (k) {
+            if (Array.isArray(data[k])) data[k] = Array.from(new Set(data[k]));
+        });
+        if (Array.isArray(data.crateHistory) && data.crateHistory.length > 300) data.crateHistory = data.crateHistory.slice(-300);
+        if (Array.isArray(data.dismissedMissedEvents) && data.dismissedMissedEvents.length > 500) data.dismissedMissedEvents = data.dismissedMissedEvents.slice(-500);
         const payload = JSON.stringify(data);
 
         if (currentUser) {
@@ -2785,6 +2805,7 @@ async function saveData() {
         }
 
         
+        if (currentUser && !supabaseClient) console.warn("[saveData] Supabase not ready yet, cloud save pending");
         if (currentUser && supabaseClient) {
             try { localStorage.setItem("momento_last_cloud_user", currentUser); } catch (e) {}
             if (shouldSkipRemoteSave(data)) return;
@@ -2801,10 +2822,6 @@ async function saveData() {
     }
 }
 
-/* Collapse identical blocks inside a day (or a preset day). An earlier
-   version of the sync merge could append the very same day twice, which made
-   a preset look duplicated and the day "start over again". This repairs any
-   copy that was already corrupted on disk. */
 function dedupeBlockEntries(list) {
     if (!Array.isArray(list)) return list;
     const seen = new Set();
@@ -2868,7 +2885,9 @@ const THEME_CATALOG = [
     { id: "gold", name: "Gold", color: "#d4a017", hover: "#b8860b", alpha: "rgba(212,160,23,0.28)",
       bg: "#1a1608", card: "#242010", border: "#3d3520", text: "#faf6e0", muted: "#8a8050", onAccent: "#1a1200", rewardId: "theme_gold" },
     { id: "neon", name: "Neon", color: "#00cec9", hover: "#e84393", alpha: "rgba(0,206,201,0.3)",
-      bg: "#0a0a18", card: "#12122a", border: "#2a2a50", text: "#e8e8ff", muted: "#6a6a9a", rewardId: "theme_neon" },
+      bg: "linear-gradient(160deg,#0a0a18 0%,#12122a 50%,#0e0a1c 100%)", card: "#12122a", border: "#2a2a50",
+      text: "#e8e8ff", muted: "#6a6a9a", rewardId: "theme_neon",
+      fx2: "#e84393", fx3: "#f9f871", fx4: "#6c5ce7", gradient: true },
     { id: "ocean", name: "Ocean", color: "#0984e3", hover: "#0652dd", alpha: "rgba(9,132,227,0.25)",
       bg: "#0a1220", card: "#101c30", border: "#1a3050", text: "#e0eefc", muted: "#5a7a9a", rewardId: "theme_ocean" },
     { id: "forest", name: "Forest", color: "#27ae60", hover: "#1e8449", alpha: "rgba(39,174,96,0.25)",
@@ -2932,6 +2951,48 @@ const THEME_CATALOG = [
     { id: "theme_crate_mintnight", name: "Mint Night", color: "#2dd4bf", hover: "#14b8a6", alpha: "rgba(45,212,191,0.28)",
       bg: "#061412", card: "#0c1e1c", border: "#1a3d38", text: "#ccfbf1", muted: "#5eead4", crateOnly: true },
 
+    { id: "vaporwave", name: "Vaporwave", color: "#ff6ad5", hover: "#7b5cff", alpha: "rgba(255,106,213,0.3)",
+      bg: "linear-gradient(160deg,#2b1055 0%,#4a1d6e 40%,#10243f 100%)", card: "#1c1030", border: "#4a2a70",
+      text: "#ffe9fb", muted: "#b08ad0", rewardId: "theme_vaporwave",
+      fx2: "#7b5cff", fx3: "#41e0ff", fx4: "#ff9ee0", gradient: true },
+    { id: "cyberpunk", name: "Cyberpunk", color: "#f9f871", hover: "#00e5ff", alpha: "rgba(249,248,113,0.26)",
+      bg: "linear-gradient(155deg,#0d0620 0%,#1a0938 45%,#04182e 100%)", card: "#160b2c", border: "#452070",
+      text: "#f7f4ff", muted: "#9a8ac0", rewardId: "theme_cyberpunk",
+      fx2: "#00e5ff", fx3: "#ff2e88", fx4: "#7b61ff", gradient: true },
+    { id: "solar", name: "Solar", color: "#fb923c", hover: "#fbbf24", alpha: "rgba(251,146,60,0.3)",
+      bg: "linear-gradient(155deg,#3b1204 0%,#7c2d12 40%,#b91c1c 100%)", card: "#2a1208", border: "#7c3a12",
+      text: "#fff3e0", muted: "#d19a70", rewardId: "theme_solar",
+      fx2: "#fbbf24", fx3: "#fb7185", fx4: "#f97316", gradient: true },
+    { id: "lagoon", name: "Lagoon", color: "#2dd4bf", hover: "#3b82f6", alpha: "rgba(45,212,191,0.3)",
+      bg: "linear-gradient(160deg,#04202a 0%,#0b2f4a 45%,#1b1a4a 100%)", card: "#0b2130", border: "#1a4a62",
+      text: "#e6fbff", muted: "#7fb8c9", rewardId: "theme_lagoon",
+      fx2: "#3b82f6", fx3: "#a78bfa", fx4: "#22d3ee", gradient: true },
+    { id: "prism", name: "Prism", color: "#8b5cf6", hover: "#ec4899", alpha: "rgba(139,92,246,0.3)",
+      bg: "conic-gradient(from 210deg at 50% 50%,#4c1d95,#1e3a8a,#0e7490,#047857,#a16207,#9d174d,#4c1d95)",
+      card: "#17112e", border: "#4c3a7a",
+      text: "#ffffff", muted: "#b9aee0", rewardId: "theme_prism",
+      fx2: "#ec4899", fx3: "#22d3ee", fx4: "#facc15", gradient: true },
+    { id: "molten", name: "Molten", color: "#f43f5e", hover: "#fb923c", alpha: "rgba(244,63,94,0.3)",
+      bg: "linear-gradient(150deg,#3f0710 0%,#7c1d1d 35%,#b45309 100%)", card: "#280a12", border: "#7f1d1d",
+      text: "#ffe4e6", muted: "#c78f8f", rewardId: "theme_molten",
+      fx2: "#fb923c", fx3: "#facc15", fx4: "#e11d48", gradient: true },
+    { id: "borealis", name: "Borealis", color: "#34d399", hover: "#22d3ee", alpha: "rgba(52,211,153,0.3)",
+      bg: "linear-gradient(165deg,#04160f 0%,#063a3a 40%,#1e1b4b 100%)", card: "#08201c", border: "#155e52",
+      text: "#e8fff6", muted: "#7fb8aa", rewardId: "theme_borealis",
+      fx2: "#22d3ee", fx3: "#818cf8", fx4: "#a3e635", gradient: true },
+    { id: "inferno", name: "Inferno", color: "#ef4444", hover: "#a855f7", alpha: "rgba(239,68,68,0.3)",
+      bg: "radial-gradient(ellipse at 25% 15%,#7f1d1d 0%,#3b0764 55%,#0a0418 100%)", card: "#230d1e", border: "#6b2140",
+      text: "#ffe8e8", muted: "#b88098", rewardId: "theme_inferno",
+      fx2: "#a855f7", fx3: "#f97316", fx4: "#ec4899", gradient: true },
+    { id: "arctic", name: "Arctic", color: "#7dd3fc", hover: "#c4b5fd", alpha: "rgba(125,211,252,0.28)",
+      bg: "linear-gradient(160deg,#0b1226 0%,#152246 45%,#251a4d 100%)", card: "#101a38", border: "#2b3d70",
+      text: "#eff6ff", muted: "#93a7d4", rewardId: "theme_arctic",
+      fx2: "#c4b5fd", fx3: "#67e8f9", fx4: "#a5b4fc", gradient: true },
+    { id: "solstice", name: "Solstice", color: "#f59e0b", hover: "#ef4444", alpha: "rgba(245,158,11,0.3)",
+      bg: "linear-gradient(150deg,#2b1403 0%,#6b2808 40%,#3f0a2e 100%)", card: "#241006", border: "#7c3d10",
+      text: "#fff7e8", muted: "#c99a6e", rewardId: "theme_solstice",
+      fx2: "#ef4444", fx3: "#ec4899", fx4: "#fbbf24", gradient: true },
+
 ];
 
 function isThemeUnlocked(theme) {
@@ -2979,12 +3040,6 @@ function setAccentColor(color, hover, alpha) {
     saveData();
 }
 
-/* ==========================================================================
-   THEME COLOUR ENGINE
-   The futuristic design system never hard-codes its palette. Every glow,
-   gradient, surface and accent is derived from the theme the user picked,
-   so switching themes re-colours the entire app automatically.
-   ========================================================================== */
 function normalizeThemeColor(color, fallback) {
     let c = String(color == null ? "" : color).trim();
     if (!c) return fallback || "#6c5ce7";
@@ -3057,8 +3112,6 @@ function themeHslToRgb(h, s, l) {
     };
 }
 
-/* Rotate a theme colour around the colour wheel (used for the secondary
-   futuristic accents so every theme gets its own matching triad). */
 function rotateThemeColor(color, degrees) {
     const rgb = themeColorToRgb(color);
     const hsl = themeRgbToHsl(rgb.r, rgb.g, rgb.b);
@@ -3078,7 +3131,6 @@ function themeColorRgbString(color) {
     return rgb.r + ", " + rgb.g + ", " + rgb.b;
 }
 
-/* Readable text colour for a given accent (light accents need dark text). */
 function themeContrastColor(color) {
     const rgb = themeColorToRgb(color);
     const lum = (0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b) / 255;
@@ -3088,7 +3140,6 @@ function themeContrastColor(color) {
 function applySavedTheme() {
     let theme = data.themeId ? THEME_CATALOG.find(t => t.id === data.themeId) : null;
     if (!theme && data.theme && data.theme.color) {
-        // A custom accent colour is honoured instead of silently falling back to purple.
         theme = {
             id: "custom", name: "Custom",
             color: data.theme.color, hover: data.theme.hover || data.theme.color,
@@ -3117,13 +3168,10 @@ function applySavedTheme() {
     root.style.setProperty("--title-color", theme.text);
     root.style.setProperty("--heading-color", theme.color);
 
-    /* ---- Theme-driven futuristic palette --------------------------------
-       Every futuristic surface/glow below is derived from the active theme,
-       so the neon look always matches the colours the user picked.        */
     const fxPrimary = normalizeThemeColor(theme.color);
-    const fxSecondary = normalizeThemeColor(theme.hover || theme.color, fxPrimary);
-    const fxTertiary = rotateThemeColor(fxPrimary, 62);
-    const fxQuaternary = rotateThemeColor(fxPrimary, -62);
+    const fxSecondary = normalizeThemeColor(theme.fx2 || theme.hover || theme.color, fxPrimary);
+    const fxTertiary = normalizeThemeColor(theme.fx3 || rotateThemeColor(fxPrimary, 62), fxPrimary);
+    const fxQuaternary = normalizeThemeColor(theme.fx4 || rotateThemeColor(fxPrimary, -62), fxPrimary);
     root.style.setProperty("--fx-primary", fxPrimary);
     root.style.setProperty("--fx-secondary", fxSecondary);
     root.style.setProperty("--fx-tertiary", fxTertiary);
@@ -3138,16 +3186,11 @@ function applySavedTheme() {
     root.style.setProperty("--fx-glow-soft", "rgba(" + themeColorRgbString(fxPrimary) + ", 0.18)");
     root.style.setProperty("--fx-glow", "rgba(" + themeColorRgbString(fxPrimary) + ", 0.35)");
     root.style.setProperty("--fx-glow-strong", "rgba(" + themeColorRgbString(fxPrimary) + ", 0.6)");
-    /* Quest families each take a different slice of the active theme. */
     root.style.setProperty("--quest-color-blocks", fxPrimary);
     root.style.setProperty("--quest-color-focus", fxTertiary);
     root.style.setProperty("--quest-color-todos", fxQuaternary);
     root.style.setProperty("--quest-color-any_block", mixThemeColors(fxPrimary, fxSecondary, 0.45));
 
-    /* Alias + semantic tokens used by the futuristic stylesheet.
-       These were referenced by the CSS but never defined, so several elements
-       (timer numerals, secondary buttons, track rows, the date picker icon)
-       were rendering with fallback colours instead of theme colours. */
     const fxRgb = themeColorToRgb(fxPrimary);
     const fxHsl = themeRgbToHsl(fxRgb.r, fxRgb.g, fxRgb.b);
     root.style.setProperty("--fx-cyan", fxTertiary);
@@ -3184,8 +3227,6 @@ function applySavedTheme() {
         tlPage.style.color = theme.text;
     }
 
-    /* todo-drawer is now a centered modal with its own theme-driven CSS —
-       skip inline overrides so the glass/aurora styling takes effect. */
 
     document.querySelectorAll(".modal-box, .modal-overlay .modal-box").forEach(el => {
         el.style.background = theme.card;
@@ -3193,8 +3234,6 @@ function applySavedTheme() {
         el.style.color = theme.text;
     });
 
-    /* ai-chat-window, chat-header, chat-input-area are now styled by CSS
-       with theme-driven --fx-* tokens — skip inline overrides. */
 }
 
 function renderThemeSwatches() {
@@ -3437,6 +3476,7 @@ function exportData() {
 }
 
 function renderTasks() {
+    try { renderGapSuggestions(); } catch (e) {}
     const container = document.getElementById("task-container");
     if (!container) return;
 
@@ -3506,8 +3546,7 @@ function createTaskRow(task, index) {
             }
             task.completed = true;
             if (!task.isSleep) {
-                try { playRewardSound("complete", true); } catch (e) {}
-                
+                    
                 if (task.xpAwarded && !task.xpAmount) task.xpAwarded = false;
                 if (!task.xpAwarded) {
                     awardXPForTask(task);
@@ -3537,22 +3576,14 @@ function createTaskRow(task, index) {
         } else {
             task.completed = checkbox.checked;
         }
+        logCompletion(task, checkbox.checked);
+        try { syncScheduleQuestProgress(); } catch (e) {}
         saveData();
         renderTasks();
         renderProgressTracker();
         updateXPDisplay();
         enforceLocksAfterXPChange();
         
-        if (checkbox.checked && !wasCompleted && !task.isSleep && task.xpAwarded) {
-            const existing = document.getElementById("xp-popup");
-            if (!existing) {
-                try {
-                    const info = getLevelInfo(data.xp || 0);
-                    showXPPopup(task.xpAmount || calcTaskXP(task), task.task || "Task", info);
-                    try { playRewardSound("complete"); } catch (e) {}
-                } catch (e) {}
-            }
-        }
     });
 
     const start = document.createElement("span");
@@ -4057,6 +4088,7 @@ function startBlockFocus(task, index) {
         return;
     }
     if (typeof openMusicPage === "function") openMusicPage();
+    _focusLengthOverride = blockSplit(task);
     if (typeof openFocusMode === "function") {
         openFocusMode(task, index);
     }
@@ -4068,7 +4100,7 @@ function startBlockFocus(task, index) {
     }
     if (typeof resetFocusTimer === "function") resetFocusTimer();
     if (!_focusIsRunning && typeof toggleFocusTimer === "function") {
-        _focusSecondsLeft = 25 * 60;
+        _focusSecondsLeft = currentWorkMinutes() * 60;
         _focusIsBreak = false;
         toggleFocusTimer();
     }
@@ -4232,19 +4264,7 @@ function populatePresetMenus() {
     updateNotifBtnLabel();
 }
 
-// ===========================================================================
-// PRESET APPLY SYSTEM - rewritten from scratch
-// ---------------------------------------------------------------------------
-// Modes:
-//   "whole" -> the FULL preset day replaces the day (morning slots included).
-//              Completed blocks are wiped and the XP they earned today is taken back.
-//   "rest"  -> only what is left of the day is replaced. Blocks that already
-//              happened (and every completed block) stay exactly as they are,
-//              with their XP. The preset takes over from the current time.
-// Future days always get the full preset day, because the whole day is still ahead.
-// ===========================================================================
 
-// Read one day out of a preset and return clean, unchecked blocks.
 function getPresetDayBlocks(presetName, day) {
     const preset = data.presets && data.presets[presetName];
     if (!preset || typeof preset !== "object") return null;
@@ -4276,7 +4296,6 @@ function blocksOverlap(list, startM, endM) {
     });
 }
 
-// Take back the XP that was earned today by the given blocks.
 function revokeXPForBlocks(blocks) {
     let lost = 0;
     (blocks || []).forEach((t) => {
@@ -4290,42 +4309,38 @@ function revokeXPForBlocks(blocks) {
     return lost;
 }
 
-// Write a preset into one day. Returns { changed, lost, reason }.
 function writePresetToDay(day, presetName, mode, isToday) {
     const blocks = getPresetDayBlocks(presetName, day);
     const existing = Array.isArray(data.schedules[day]) ? data.schedules[day] : [];
 
-    // The preset has nothing for this day -> leave the day untouched.
     if (!blocks || !blocks.length) {
         return { changed: false, lost: 0, reason: "no-blocks" };
     }
 
     const nowM = isToday ? minutesNow() : -1;
 
-    // "whole day/week" and every future day: the full preset day replaces it.
     if (mode === "whole" || nowM < 0) {
         const lost = revokeXPForBlocks(existing);
         data.schedules[day] = blocks.map(b => Object.assign({}, b));
         return { changed: true, lost: lost, reason: "whole" };
     }
 
-    // "rest of the day": keep what already happened, preset takes over from now.
     const kept = existing.filter((b) => {
         if (!b) return false;
-        if (b.completed) return true;                       // done -> keep with its XP
-        return timeToMinutes(b.end) <= nowM;                // already over -> history
+        if (b.completed) return true;
+        return timeToMinutes(b.end) <= nowM;
     });
 
     const fromNow = [];
     blocks.forEach((b) => {
         const s = timeToMinutes(b.start);
         const e = timeToMinutes(b.end);
-        if (e <= nowM) return;                              // already gone -> skip
-        const start = s < nowM ? nowM : s;                  // still running -> start now
+        if (e <= nowM) return;
+        const start = s < nowM ? nowM : s;
         const end = e;
         if (end <= start) return;
-        if (blocksOverlap(kept, start, end)) return;        // clash with something kept
-        if (blocksOverlap(fromNow, start, end)) return;     // clash with another preset block
+        if (blocksOverlap(kept, start, end)) return;
+        if (blocksOverlap(fromNow, start, end)) return;
         fromNow.push(Object.assign({}, b, { start: minutesToTime(start), end: minutesToTime(end) }));
     });
 
@@ -4335,9 +4350,6 @@ function writePresetToDay(day, presetName, mode, isToday) {
     return { changed: true, lost: 0, reason: "rest" };
 }
 
-// Interactive MODAL that asks how to apply a preset when today has completed blocks.
-// Modeled on the recovery modal so the buttons are always clickable.
-// Resolves "whole" | "rest" | "cancel".
 function showPresetApplyChoiceModal(dayLabel, checkedCount) {
     return new Promise((resolve) => {
         let modal = document.getElementById("preset-choice-modal");
@@ -4393,9 +4405,6 @@ function showPresetApplyChoiceModal(dayLabel, checkedCount) {
     });
 }
 
-// Ask how to apply. Only asked when today already has completed blocks.
-// Without completed blocks the WHOLE day is replaced (the preset starts at
-// the beginning of the day) - it must not silently start from "now".
 async function askPresetApplyMode(dayLabel, checkedCount) {
     if (!checkedCount) return "whole";
     const choice = await showPresetApplyChoiceModal(dayLabel, checkedCount);
@@ -4403,7 +4412,6 @@ async function askPresetApplyMode(dayLabel, checkedCount) {
     return choice === "whole" ? "whole" : "rest";
 }
 
-// Shared core: apply a preset to today and every upcoming day.
 async function applyPresetToWeek(presetName) {
     const name = presetName;
     if (!name || !data.presets || !data.presets[name]) {
@@ -4449,7 +4457,6 @@ async function applyPresetToWeek(presetName) {
     return true;
 }
 
-// Shared core: apply a preset to one specific day.
 async function applyPresetToSingleDay(day, presetName) {
     const name = presetName;
     if (!name || !data.presets || !data.presets[name]) {
@@ -4491,7 +4498,6 @@ async function applyPresetToSingleDay(day, presetName) {
     return true;
 }
 
-// Entry point: master preset select, and the AI assistant (which passes a name).
 async function applyPreset(presetName) {
     let name = presetName;
     if (!name) {
@@ -4506,14 +4512,12 @@ async function applyPreset(presetName) {
     return ok;
 }
 
-// Entry point: the play button in the Preset Manager list.
 async function applyNamedPreset(name) {
     if (!name || !data.presets || !data.presets[name]) return;
     if (!confirm(`Apply "${name}" to today and upcoming days only? Past days stay as-is.`)) return false;
     return applyPresetToWeek(name);
 }
 
-// Entry point: the "Single Day Template" select in the sidebar.
 async function applySingleDayPreset() {
     const select = document.getElementById("single-day-preset-select");
     if (!select || !select.value) return alert("Select a preset first.");
@@ -4524,7 +4528,6 @@ async function applySingleDayPreset() {
     return ok;
 }
 
-// Entry point: the AI assistant applying a preset to one specific day.
 async function applyCustomDayPreset(day, name) {
     if (!day || !name) return false;
     return applyPresetToSingleDay(day, name);
@@ -4631,7 +4634,7 @@ function updateClock() {
             if (bin) {
                 const toDots = (n, bits) => {
                     let s = "";
-                    for (let i = bits - 1; i >= 0; i--) {
+                    for (let i = bits - 1; i >= 0; i -= 1) {
                         const on = (n >> i) & 1;
                         s += '<span class="bin-dot ' + (on ? "on" : "") + '"></span>';
                     }
@@ -4751,7 +4754,7 @@ function updateCheckin() {
 
     const selectedDay = DAYS[data.currentDay];
     const tasks = data.schedules[selectedDay] || [];
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = isoDate();
     const dueTodos = (data.todos || []).filter(t => t && !t.completed && t.dueDate === todayIso);
 
     let base = "";
@@ -4789,7 +4792,8 @@ const RANK_TIERS = [
     { name: "Exemplar",           sub: ["1","2","3","4","5"],     xpPer: 2000 },
     { name: "Master",             sub: ["1","2","3","4","5"],     xpPer: 3200 },
     { name: "Legend",             sub: ["1","2","3","4","5"],     xpPer: 5000 },
-    { name: "Mythic",             sub: ["I","II","III","IV","V"], xpPer: 8000 }
+    { name: "Mythic",             sub: ["I","II","III","IV","V"], xpPer: 8000 },
+    { name: "Celestial",          sub: ["I","II","III","IV","V","VI","VII","VIII","IX","X"], xpPer: 12000 }
 ];
 
 const LEVEL_TABLE = [];
@@ -4859,7 +4863,8 @@ const REWARD_CATALOG = [
     { id: "theme_ocean",      atLevel: 18, name: "Ocean Theme",           desc: "Unlock the Ocean colour theme" },
     { id: "cosmetic_particles", atLevel: 19, name: "XP Particles",        desc: "Floating particles when you earn XP" },
     { id: "theme_forest",     atLevel: 20, name: "Forest Theme",          desc: "Unlock the Forest colour theme" },
-    { id: "focus_plus",       atLevel: 21, name: "Focus+ Modes",          desc: "Extra timer lengths (15/45/60)" },
+    { id: "focus_plus",       atLevel: 21, name: "Focus+ Quick Sprint",  desc: "Unlock the 17/3 focus length (short bursts, short breaks)" },
+    { id: "focus_deep",       atLevel: 34, name: "Focus+ Deep Work",    desc: "Unlock the 50/10 focus length (long sessions, long breaks)" },
     { id: "theme_gold",       atLevel: 22, name: "Gold Theme",            desc: "Unlock the Gold colour theme" },
     { id: "sound_crystal",    atLevel: 23, name: "Crystal Chime",         desc: "Bright crystalline completion tone" },
     { id: "xp_boost_skilled", atLevel: 24, name: "+100 Bonus XP",         desc: "One-time +100 XP at Skilled 5", bonusXP: 100 },
@@ -4887,6 +4892,16 @@ const REWARD_CATALOG = [
     { id: "crate_keys_47",    atLevel: 47, name: "5 Crate Keys",          desc: "Earn 5 crate keys", crateKeys: 5 },
     { id: "theme_mythic",     atLevel: 48, name: "Mythic Aura",           desc: "Special Mythic glow on the XP pill" },
     { id: "title_mythic",     atLevel: 49, name: "Mythic Title",          desc: "Unlock the Mythic title under Momento" },
+    { id: "theme_vaporwave",  atLevel: 50, name: "Vaporwave Theme",       desc: "Pink, violet and cyan gradient with its own four-colour palette" },
+    { id: "theme_cyberpunk",  atLevel: 51, name: "Cyberpunk Theme",       desc: "Yellow, cyan and magenta on deep violet" },
+    { id: "theme_solar",      atLevel: 52, name: "Solar Theme",           desc: "Orange, gold and rose sunset palette" },
+    { id: "theme_lagoon",     atLevel: 53, name: "Lagoon Theme",          desc: "Teal, blue and violet water palette" },
+    { id: "theme_molten",     atLevel: 54, name: "Molten Theme",          desc: "Crimson, orange and gold heat palette" },
+    { id: "theme_borealis",   atLevel: 55, name: "Borealis Theme",        desc: "Green, cyan and violet northern lights" },
+    { id: "theme_inferno",    atLevel: 56, name: "Inferno Theme",         desc: "Red, violet and orange inferno glow" },
+    { id: "theme_arctic",     atLevel: 57, name: "Arctic Theme",          desc: "Ice blue, periwinkle and lavender" },
+    { id: "theme_solstice",   atLevel: 58, name: "Solstice Theme",        desc: "Amber, scarlet and magenta" },
+    { id: "theme_prism",      atLevel: 59, name: "Prism Theme",           desc: "The full spectrum in one theme" },
 ];
 
 const CHIME_CATALOG = [
@@ -5274,7 +5289,7 @@ function buildWelcomeBackMessage() {
     
     let nearCal = 0;
     try {
-        const iso = new Date().toISOString().slice(0,10);
+        const iso = isoDate();
         const nowM = new Date().getHours() * 60 + new Date().getMinutes();
         (data.calendarEvents || []).forEach(ev => {
             if (ev.date !== iso || ev.missedPrompted) return;
@@ -5351,11 +5366,6 @@ function showToast(msg, kind, opts) {
     setTimeout(() => { el.classList.remove("show"); setTimeout(() => el.remove(), 450); }, ttl);
 }
 
-/* ---------------------------------------------------------------------------
-   GLOBAL UNDO (Ctrl+Z / toast "Undo")
-   Reverses destructive mutations. Stack lives only for the life of the tab;
-   closing the app / Electron window drops it.
-   --------------------------------------------------------------------------- */
 const UNDO_LIMIT = 25;
 const UNDO_STACK = [];
 
@@ -5590,8 +5600,7 @@ function playRewardSound(kind, forcePreview) {
             return;
         }
         if (ctx.state === "suspended") {
-            playBeepFallback();
-            ctx.resume().then(() => schedule(ctx)).catch(() => { try { schedule(ctx); } catch (e2) {} });
+            ctx.resume().then(() => schedule(ctx)).catch(() => playBeepFallback());
         } else {
             schedule(ctx);
         }
@@ -5837,7 +5846,7 @@ function applyRankCosmetics(info) {
 
     info = info || getLevelInfo(data.xp || 0);
     const tier = String(info.rank || "Starter").split(" ")[0].toLowerCase().replace(/[^a-z]/g, "") || "starter";
-    const tiers = ["starter","beginner","amateur","aboveaveragekid","skilled","expert","exemplar","master","legend","mythic"];
+    const tiers = ["starter","beginner","amateur","aboveaveragekid","skilled","expert","exemplar","master","legend","mythic","celestial"];
     document.body.classList.forEach(c => {
         if (c.startsWith("rank-")) document.body.classList.remove(c);
     });
@@ -5928,7 +5937,151 @@ function openProgressPanel() {
     updateXPDisplay();
 }
 
+function reviewWindowDays() {
+    const out = [];
+    for (let offset = 6; offset >= 0; offset -= 1) {
+        const d = new Date();
+        d.setHours(12, 0, 0, 0);
+        d.setDate(d.getDate() - offset);
+        const dow = (d.getDay() + 6) % 7;
+        out.push({
+            day: DAYS[dow] || DAYS[0],
+            date: d,
+            iso: isoDate(d),
+            isToday: offset === 0
+        });
+    }
+    return out;
+}
+
+function isoFromDateString(s) {
+    try {
+        const d = new Date(s);
+        if (!d || isNaN(d.getTime())) return "";
+        return isoDate(d);
+    } catch (e) { return ""; }
+}
+
+function logCompletion(task, done) {
+    try {
+        if (!task || task.isSleep || !task.task) return;
+        if (!data.completionLog || typeof data.completionLog !== "object") data.completionLog = {};
+        const key = isoDate();
+        const id = String(task.task) + "|" + String(task.start || "");
+        const kept = (data.completionLog[key] || []).filter(e => e && e.id !== id);
+        if (done) kept.push({ id: id, t: String(task.task), h: parseInt(task.start, 10) || 0,
+            c: detectCategory(task.task), m: blockLengthMinutes(task) || 0 });
+        data.completionLog[key] = kept;
+        const cutoff = new Date();
+        cutoff.setDate(cutoff.getDate() - 60);
+        const oldest = isoDate(cutoff);
+        Object.keys(data.completionLog).forEach(k => { if (k < oldest) delete data.completionLog[k]; });
+    } catch (e) {}
+}
+
+function computeInsights() {
+    const log = (data.completionLog && typeof data.completionLog === "object") ? data.completionLog : {};
+    const daysAgo = n => { const d = new Date(); d.setDate(d.getDate() - n); return isoDate(d); };
+    const thisKeys = [0, 1, 2, 3, 4, 5, 6].map(daysAgo);
+    const lastKeys = [7, 8, 9, 10, 11, 12, 13].map(daysAgo);
+    const count = keys => keys.reduce((a, k) => a + (log[k] || []).length, 0);
+    const catMins = {}, hours = {};
+    thisKeys.forEach(k => (log[k] || []).forEach(e => {
+        catMins[e.c || "Other"] = (catMins[e.c || "Other"] || 0) + (e.m || 0);
+        hours[e.h] = (hours[e.h] || 0) + 1;
+    }));
+    return {
+        thisDone: count(thisKeys),
+        lastDone: count(lastKeys),
+        timeByCat: Object.keys(catMins).map(n => ({ name: n, mins: catMins[n] })).sort((a, b) => b.mins - a.mins),
+        peakHours: Object.keys(hours).map(h => ({ hour: Number(h), count: hours[h] })).sort((a, b) => b.count - a.count).slice(0, 3)
+    };
+}
+
+function renderInsightsHtml(ins) {
+    const fmt = m => m >= 60 ? Math.floor(m / 60) + "h " + (m % 60) + "m" : m + "m";
+    const diff = ins.thisDone - ins.lastDone;
+    const trend = (ins.thisDone === 0 && ins.lastDone === 0) ? "No completions in the last two weeks yet"
+        : diff > 0 ? "↑ " + diff + " more than the week before"
+        : diff < 0 ? "↓ " + (-diff) + " fewer than the week before"
+        : "Same as the week before";
+    const hours = ins.peakHours.length
+        ? ins.peakHours.map(h => String(h.hour).padStart(2, "0") + ":00 (" + h.count + ")").join(" · ")
+        : "Not enough data yet";
+    const cats = ins.timeByCat.length
+        ? ins.timeByCat.map(c => `<div class="review-cat-row"><span class="review-cat-name">${c.name}</span><span class="review-day-stats">${fmt(c.mins)}</span></div>`).join("")
+        : `<div class="review-summary">Finish some blocks to see where your time goes.</div>`;
+    return `<div class="review-insights">
+        <div class="review-summary"><strong>Insights</strong><br>${ins.thisDone} blocks completed in the last 7 days. ${trend}.<br>Most productive hours: ${hours}</div>
+        <div class="review-summary">Time by category (last 7 days)</div>${cats}
+    </div>`;
+}
+
+const minToHHMM = m => String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
+
+function computeGapSuggestions() {
+    if (data.currentDay !== getTodayIndex()) return [];
+    const day = DAYS[getTodayIndex()];
+    const today = isoDate();
+    const toMin = t => { const p = String(t || "").split(":"); return Number(p[0]) * 60 + Number(p[1] || 0); };
+    const busy = [];
+    (data.schedules[day] || []).forEach(b => { if (b && b.start && b.end) busy.push([toMin(b.start), toMin(b.end)]); });
+    (data.calendarEvents || []).forEach(ev => { if (ev && ev.date === today && ev.start && ev.end) busy.push([toMin(ev.start), toMin(ev.end)]); });
+    busy.sort((a, b) => a[0] - b[0]);
+    const gaps = [];
+    let cursor = 7 * 60;
+    busy.forEach(([s, e]) => { if (s > cursor) gaps.push([cursor, Math.min(s, 22 * 60)]); cursor = Math.max(cursor, e); });
+    if (cursor < 22 * 60) gaps.push([cursor, 22 * 60]);
+
+    const log = data.completionLog || {};
+    const freq = {};
+    Object.keys(log).forEach(k => (log[k] || []).forEach(e => {
+        if (!e || !e.t) return;
+        const f = freq[e.t] || (freq[e.t] = { t: e.t, count: 0, m: e.m || 30 });
+        f.count++;
+        if (e.m) f.m = e.m;
+    }));
+    const scheduled = new Set((data.schedules[day] || []).map(b => b && b.task).filter(Boolean));
+    const routine = Object.values(freq).filter(f => !scheduled.has(f.t)).sort((a, b) => b.count - a.count);
+
+    const out = [];
+    gaps.forEach(([s, e]) => {
+        const len = e - s;
+        if (len < 30) return;
+        const pick = routine.find(f => f.m > 0 && f.m <= len && !out.some(o => o.task === f.t));
+        if (!pick) return;
+        out.push({ task: pick.t, start: minToHHMM(s), end: minToHHMM(s + pick.m) });
+    });
+    return out.slice(0, 3);
+}
+
+let _gapSuggestions = [];
+function renderGapSuggestions() {
+    const box = document.getElementById("gap-suggestions");
+    if (!box) return;
+    _gapSuggestions = computeGapSuggestions();
+    if (!_gapSuggestions.length) { box.innerHTML = ""; return; }
+    box.innerHTML = `<div class="review-summary"><strong>Suggested for your free time</strong></div>` +
+        _gapSuggestions.map((g, i) =>
+            `<button type="button" class="add-block-btn" onclick="acceptGapSuggestion(${i})">+ ${g.start}–${g.end} · ${fxEscapeHtml(g.task)}</button>`
+        ).join("");
+}
+
+function acceptGapSuggestion(i) {
+    const g = _gapSuggestions[i];
+    if (!g) return;
+    const day = DAYS[getTodayIndex()];
+    data.schedules[day] = data.schedules[day] || [];
+    data.schedules[day].push({ start: g.start, end: g.end, task: g.task, completed: false });
+    saveData();
+    renderTasks();
+    renderProgressTracker();
+    if (typeof showToast === "function") showToast("Added " + g.task, "success");
+}
+
 function computeWeeklyReview() {
+    const win = reviewWindowDays();
+    const todayIso = isoDate();
     let totalBlocks = 0;
     let completedBlocks = 0;
     let xpFromWeek = 0;
@@ -5936,33 +6089,43 @@ function computeWeeklyReview() {
     const catDone = {};
     const catTotal = {};
 
-    DAYS.forEach(day => {
-        const tasks = (data.schedules[day] || []).filter(t => t.task && !t.isSleep);
+    win.forEach(function (w) {
+        const tasks = (data.schedules[w.day] || []).filter(t => t && t.task && !t.isSleep);
         const total = tasks.length;
-        const done = tasks.filter(t => t.completed).length;
-        totalBlocks += total;
-        completedBlocks += done;
-
-        tasks.forEach(t => {
-            if (t.xpAwarded && t.xpAmount) xpFromWeek += t.xpAmount;
+        let done = 0;
+        tasks.forEach(function (t) {
             const cat = detectCategory(t.task || "");
             catTotal[cat] = (catTotal[cat] || 0) + 1;
-            if (t.completed) catDone[cat] = (catDone[cat] || 0) + 1;
+            const doneOn = t.completed ? (isoFromDateString(t.xpAwardedOn) || todayIso) : "";
+            if (doneOn && doneOn === w.iso) {
+                done++;
+                catDone[cat] = (catDone[cat] || 0) + 1;
+                if (t.xpAmount) xpFromWeek += t.xpAmount;
+            }
         });
-
-        perDay[day] = {
-            total,
-            done,
-            pct: total > 0 ? Math.round((done / total) * 100) : 0
+        totalBlocks += total;
+        completedBlocks += done;
+        perDay[w.day] = {
+            day: w.day,
+            iso: w.iso,
+            dateLabel: w.date.toLocaleDateString(undefined, { month: "short", day: "numeric" }),
+            total: total,
+            done: done,
+            pct: total > 0 ? Math.round((done / total) * 100) : 0,
+            isToday: w.isToday
         };
     });
 
-    let bestDay = null, worstDay = null, bestPct = -1, worstPct = 101;
-    DAYS.forEach(day => {
-        const d = perDay[day];
-        if (d.total === 0) return;
-        if (d.pct > bestPct) { bestPct = d.pct; bestDay = day; }
-        if (d.pct < worstPct) { worstPct = d.pct; worstDay = day; }
+    const planned = win.map(w => perDay[w.day]).filter(d => d && d.total > 0);
+    let bestDays = [];
+    let worstDays = [];
+    let bestPct = -1;
+    let worstPct = 101;
+    planned.forEach(function (d) {
+        if (d.pct > bestPct) { bestPct = d.pct; bestDays = [d]; }
+        else if (d.pct === bestPct) bestDays.push(d);
+        if (d.pct < worstPct) { worstPct = d.pct; worstDays = [d]; }
+        else if (d.pct === worstPct) worstDays.push(d);
     });
 
     const topCats = Object.keys(catTotal)
@@ -5979,7 +6142,7 @@ function computeWeeklyReview() {
     const levelInfo = getLevelInfo(data.xp || 0);
 
     let verdict;
-    if (totalBlocks === 0) verdict = "📭 No scheduled blocks this week yet.";
+    if (totalBlocks === 0) verdict = "📭 Nothing scheduled in the last 7 days yet.";
     else if (overallPct >= 90) verdict = "🔥 Outstanding week, you crushed it!";
     else if (overallPct >= 70) verdict = "💪 Solid week, keep the momentum going.";
     else if (overallPct >= 40) verdict = "🙂 Decent progress, a few gaps to tighten up.";
@@ -5987,12 +6150,17 @@ function computeWeeklyReview() {
 
     return {
         perDay,
-        bestDay,
-        worstDay,
-        bestDone: bestDay ? perDay[bestDay].done : 0,
-        bestTotal: bestDay ? perDay[bestDay].total : 0,
+        dayList: win.map(w => perDay[w.day]).filter(Boolean),
+        bestDays,
+        worstDays,
+        bestDay: bestDays.length ? bestDays[0].day : null,
+        worstDay: worstDays.length ? worstDays[0].day : null,
+        bestDone: bestDays.length ? bestDays[0].done : 0,
+        bestTotal: bestDays.length ? bestDays[0].total : 0,
         bestPct: bestPct < 0 ? 0 : bestPct,
-        worstPct: worstDay ? worstPct : 0,
+        worstPct: worstDays.length ? worstPct : 0,
+        windowLabel: (win[0] && win[0].date ? win[0].date.toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "") +
+                     " – " + (win[win.length - 1] && win[win.length - 1].date ? win[win.length - 1].date.toLocaleDateString(undefined, { month: "short", day: "numeric" }) : ""),
         topCats,
         verdict,
         rank: levelInfo.rank,
@@ -6500,9 +6668,6 @@ function isBuiltInPreset(name) {
     return Object.prototype.hasOwnProperty.call(BUILT_IN_PRESETS, name);
 }
 
-/* Built-in presets are REMOVED by default: they are not in the preset list,
-   not in the dropdowns and not even in data.presets. The "Restore built-in
-   presets" button brings all of them back exactly once. */
 function builtInPresetsRemoved() {
     return data.builtInPresetsRemoved !== false;
 }
@@ -6548,8 +6713,6 @@ function unhideBuiltInPreset(name) {
     showToast(`Restored "${name}"`, "info");
 }
 
-/* Restore every built-in preset in one click - each one exactly once, so a
-   second click can never create duplicates. */
 function restoreBuiltInPresets() {
     const names = Object.keys(BUILT_IN_PRESETS);
     data.builtInPresetsRemoved = false;
@@ -6566,7 +6729,6 @@ function restoreBuiltInPresets() {
     return names.length;
 }
 
-/* Remove the built-in presets again (they stay available via Restore). */
 function removeBuiltInPresets() {
     const names = Object.keys(BUILT_IN_PRESETS);
     data.builtInPresetsRemoved = true;
@@ -6591,7 +6753,6 @@ function renderPresetsManager() {
     const names = Object.keys(data.presets).filter((name) => !isPresetHidden(name));
     const hidden = getHiddenBuiltIns().filter((name) => isBuiltInPreset(name));
 
-    /* The one-click restore / remove control for the built-in presets. */
     const bar = document.createElement("div");
     bar.className = "preset-builtin-actions";
     bar.innerHTML = removed
@@ -6671,15 +6832,11 @@ function getTodoXPValue(text) {
     return xp + Math.min(30, Math.max(0, (data.streak || 0)));
 }
 
-// Build a clean preset object from the current schedule (no completed/XP state).
 function snapshotScheduleAsPreset(source) {
     const out = {};
     DAYS.forEach(day => {
         const list = Array.isArray(source && source[day]) ? source[day] : [];
         out[day] = dedupeBlockEntries(list
-            /* The auto sleep block is generated for every day - it must never
-               end up inside a preset, or applying the preset adds a second
-               (visible) sleep entry to the day. */
             .filter(b => b && !b.isSleep && (b.task || b.activity))
             .map(b => ({
                 task: String(b.task || b.activity || "Block"),
@@ -6697,8 +6854,6 @@ function snapshotScheduleAsPreset(source) {
     return out;
 }
 
-/* A user preset must never take a built-in name, otherwise it can never be
-   deleted (built-ins are protected) and the two would fight over one entry. */
 function uniquePresetName(name) {
     let out = name;
     let n = 2;
@@ -6903,8 +7058,6 @@ document.addEventListener("click", (e) => {
     const toggleBtn = document.getElementById("sidebar-toggle-btn");
     if (!sidebar || !sidebar.classList.contains("open")) return;
 
-    /* A click inside a custom dropdown popup belongs to the sidebar: it must
-       not count as "clicked outside" and close the panel. */
     if (e.target && e.target.closest && e.target.closest(".fx-select-menu")) return;
 
     if (!sidebar.contains(e.target) && (!toggleBtn || !toggleBtn.contains(e.target))) {
@@ -6928,10 +7081,17 @@ function openMusicPage() {
     if (active) {
         _focusTaskRef = { task: active, index: (data.schedules[day] || []).indexOf(active), day };
     }
+    if (!_focusIsRunning && _focusSecondsLeft <= 0) {
+        _focusIsBreak = false;
+        _focusSecondsLeft = currentWorkMinutes() * 60;
+        _focusQuestTick = 0;
+    }
     updateFocusTimerDisplay();
     try { renderFocusStats(); } catch (e) {}
     renderMicroTasks();
     renderLocalTrackList();
+    updateLocalRepeatButton();
+    bindFocusLengthTriggers();
     updateNowPlayingVisibility();
     if (!navigator.onLine) {
         showToast("📡 Offline, local library still works", "info");
@@ -7018,8 +7178,6 @@ function listCloudCandidates() {
     add(typeof window !== "undefined" ? window.MOMENTO_CLOUD_API : "");
     add(localStorage.getItem("MOMENTO_MUSIC_API"));
     add(localStorage.getItem("MOMENTO_MUSIC_API"));
-    /* Same host first: it is correct for localhost, LAN and hosted/tunnelled
-       deployments alike. */
     add(sameOriginApiBase());
     add("http://127.0.0.1:8787");
     add("http://localhost:8787");
@@ -7246,6 +7404,7 @@ async function authSignup(username, password) {
         if (res.ok && body && body.token) {
             setSession({ username: key, token: body.token, cloud: false, localFile: true });
             currentUser = key;
+            _remoteReady = true;
             const existing = readLocalUserPayload(key);
             if (existing && isMeaningfulAppData(existing)) {
                 loadData();
@@ -7306,6 +7465,7 @@ async function authLogin(username, password) {
         if (res.ok && body && body.token) {
             setSession({ username: key, token: body.token, cloud: false, localFile: true });
             currentUser = key;
+            _remoteReady = true;
             loadData();
             const serverData = body.data;
             if (serverData && isMeaningfulAppData(serverData)) {
@@ -7353,10 +7513,6 @@ async function authLogin(username, password) {
     showWelcomeBack();
 }
 
-/* When a guest (no account) starts using Momento their data lives in the
-   generic STORAGE_KEY slot. The moment they sign in or sign up, that data
-   must move to their account slot — otherwise the app shows an empty
-   account and the guest copy is orphaned ("my data reset"). */
 function migrateLegacyDataIfAny(username) {
     if (!username) return;
     try {
@@ -7387,12 +7543,13 @@ function openWeeklyReview() {
     const body = document.getElementById("weekly-review-body");
     if (!panel || !body) return;
     const r = computeWeeklyReview();
-    const dayRows = DAYS.map(day => {
-        const d = r.perDay[day];
-        const isBest = day === r.bestDay;
-        const isWorst = day === r.worstDay;
+    const bestNames = (r.bestDays || []).map(d => d.day);
+    const worstNames = (r.worstDays || []).map(d => d.day);
+    const dayRows = (r.dayList || []).map(d => {
+        const isBest = bestNames.indexOf(d.day) >= 0;
+        const isWorst = worstNames.indexOf(d.day) >= 0;
         return `<div class="review-day-row ${isBest ? "review-best" : ""} ${isWorst ? "review-weak" : ""}">
-            <span class="review-day-name">${day.slice(0, 3)}${isBest ? " ⭐" : ""}${isWorst ? " ·" : ""}</span>
+            <span class="review-day-name">${d.day.slice(0, 3)}${isBest ? " ⭐" : ""}${isWorst ? " ·" : ""}</span>
             <div class="xp-bar-wrap small"><div class="xp-bar-fill" style="width:${d.pct}%"></div></div>
             <span class="review-day-stats">${d.done}/${d.total} · ${d.pct}%</span>
         </div>`;
@@ -7406,6 +7563,13 @@ function openWeeklyReview() {
         </div>`
     ).join("");
 
+    const bestLine = bestNames.length
+        ? `<br>Best: <strong>${bestNames.join(", ")}</strong> (${r.bestPct}%)`
+        : "";
+    const worstLine = worstNames.length
+        ? `<br>Needs work: <strong>${worstNames.join(", ")}</strong> (${r.worstPct}%)`
+        : "";
+
     body.innerHTML = `
         <div class="review-verdict">${r.verdict}</div>
         <div class="review-hero">
@@ -7415,15 +7579,17 @@ function openWeeklyReview() {
             <div class="review-stat"><div class="review-stat-val">${r.overallPct}%</div><div class="review-stat-label">Done</div></div>
         </div>
         <div class="review-summary">
+            Last 7 days (${r.windowLabel})<br>
             <strong>${r.completedBlocks}</strong> of <strong>${r.totalBlocks}</strong> blocks completed
             ${r.xpFromWeek ? ` · <strong>+${r.xpFromWeek}</strong> XP from finishes` : ""}
-            ${r.bestDay ? `<br>Best: <strong>${r.bestDay}</strong> (${r.bestDone}/${r.bestTotal} · ${r.bestPct}%)` : ""}
-            ${r.worstDay ? `<br>Needs work: <strong>${r.worstDay}</strong> (${r.worstPct}%)` : ""}
+            ${bestLine}
+            ${worstLine}
         </div>
         <h4 class="review-section-title">By day</h4>
         <div class="review-days">${dayRows}</div>
         ${catRows ? `<h4 class="review-section-title">Categories</h4><div class="review-cats">${catRows}</div>` : ""}
     `;
+    body.insertAdjacentHTML("beforeend", renderInsightsHtml(computeInsights()));
     panel.classList.remove("hidden");
 }
 
@@ -7504,6 +7670,24 @@ let _localIndex = 0;
 
 let _localPlaying = false;
 
+let _localRepeat = false;
+
+function toggleLocalRepeat() {
+    _localRepeat = !_localRepeat;
+    updateLocalRepeatButton();
+    try { showToast(_localRepeat ? "🔁 Repeat on - the library loops" : "Repeat off", "info"); } catch (e) {}
+}
+
+function updateLocalRepeatButton() {
+    try {
+        const btn = document.getElementById("local-repeat-btn");
+        if (!btn) return;
+        btn.textContent = _localRepeat ? "🔁 Repeat: on" : "🔁 Repeat: off";
+        btn.setAttribute("aria-pressed", _localRepeat ? "true" : "false");
+        btn.classList.toggle("is-on", _localRepeat);
+    } catch (e) {}
+}
+
 let _npSource = null;
 
 let _npLoop = false;
@@ -7530,8 +7714,6 @@ function setMusicVolume(val) {
     const s = getAppSettings();
     const musicPct = (s && s.volumes && s.volumes.music != null) ? Number(s.volumes.music) : 100;
     const pct = Math.max(0, Math.min(500, Number(val)));
-    /* Now-playing slider position scaled by the music volume multiplier
-       from the volume mixer, so 150% in settings actually makes sound louder. */
     _musicVolume = Math.max(0, (pct / 100) * (musicPct / 100));
     ["stream-audio", "local-audio"].forEach(id => {
         const a = document.getElementById(id);
@@ -8374,6 +8556,10 @@ function playLocalByIndex(i) {
         showToast("Couldn't play that file", "warn");
     });
     audio.onended = () => {
+        if (_localRepeat && _localTracks.length) {
+            playLocalByIndex(0);
+            return;
+        }
         if (_localIndex < _localTracks.length - 1) playLocalByIndex(_localIndex + 1);
         else {
             _localPlaying = false;
@@ -8431,10 +8617,6 @@ function toggleTodoDrawer(force) {
     if (open) renderTodos();
 }
 
-/* Keep exactly one screen in front. If a full-screen page is opened while a
-   modal is still open behind it, that modal is closed — otherwise the page
-   ends up with two independent scroll regions and the user can never tell
-   which one the wheel is controlling. */
 const APP_BACKDROP_SCREEN_IDS = [
     "crates-page", "boosters-page", "calendar-page",
     "todo-drawer", "app-settings-panel", "quests-panel"
@@ -8450,8 +8632,6 @@ function syncAppScreenBackdrop() {
     backdrop.classList.toggle("hidden", !active);
 }
 
-/* One visibility contract for every app screen: open = .show without .hidden;
-   closed = .hidden without .show. Only one backdrop screen can be active. */
 function setAppScreenState(id, open) {
     const el = document.getElementById(id);
     if (!el) return;
@@ -8462,10 +8642,6 @@ function setAppScreenState(id, open) {
     syncAppScreenBackdrop();
 }
 
-/* Every .modal-overlay (event editor, yearly editor, preset choice, scratch
-   builder...) is a layer ON TOP of the app screens. It must be closed together
-   with the screen it belongs to, otherwise it stays behind the calendar and
-   pops out later ("both UIs load on top of each other"). */
 const APP_MODAL_OVERLAY_IDS = [
     "cal-event-modal", "cal-yearly-modal", "scratch-preset-modal",
     "preset-choice-modal", "copy-day-modal", "block-detail-modal"
@@ -8506,8 +8682,6 @@ function closeBackgroundModalsForPage(exceptId) {
     return true;
 }
 
-/* The AI chat is a floating surface, not a backdrop screen: it must never
-   force the backdrop on, but it does need to close other screens. */
 function closeAppScreensForAiChat() {
     closeBackgroundModalsForPage("ai-chat");
 }
@@ -8620,9 +8794,206 @@ function timelineRemoveBlock(index) {
     });
 }
 
+const FOCUS_LENGTHS = [
+    { id: "sprint", work: 17, brk: 3, label: "17 / 3", name: "Quick sprint", rewardId: "focus_plus" },
+    { id: "classic", work: 25, brk: 5, label: "25 / 5", name: "Classic", rewardId: null },
+    { id: "deep", work: 50, brk: 10, label: "50 / 10", name: "Deep work", rewardId: "focus_deep" }
+];
+
+let _focusLengthId = "classic";
+let _focusWorkMinutes = 25;
+let _focusSessionWork = null;
+let _focusLengthOverride = null;
+let _focusSessionBreak = null;
+let _focusBlockMode = false;
+function currentWorkMinutes() { return _focusSessionWork || _focusWorkMinutes; }
+function currentBreakMinutes() { return _focusSessionBreak || _focusBreakMinutes; }
+
+function blockSplit(task) {
+    let total = blockLengthMinutes(task);
+    if (!total) return null;
+    const now = new Date();
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+    const startMin = (() => { const p = String(task.start).split(":"); return Number(p[0]) * 60 + Number(p[1] || 0); })();
+    const elapsed = ((nowMin - startMin) % 1440 + 1440) % 1440;
+    if (elapsed > 0 && elapsed < total) total = Math.max(1, total - elapsed);
+    const brk = Math.min(total <= 20 ? 2 : 5, Math.max(0, total - 1));
+    return { work: total - brk, brk: brk };
+}
+
+function blockLengthMinutes(task) {
+    if (!task || !task.start || !task.end) return null;
+    const toMin = (t) => { const p = String(t).split(":"); return Number(p[0]) * 60 + Number(p[1] || 0); };
+    let mins = toMin(task.end) - toMin(task.start);
+    if (!Number.isFinite(mins)) return null;
+    if (mins <= 0) mins += 24 * 60;
+    return Math.max(1, Math.min(240, mins));
+}
+let _focusBreakMinutes = 5;
+let _focusLengthMenu = null;
+let _focusLengthAnchor = null;
+
+function focusLengthUnlocked(len) {
+    if (!len) return false;
+    if (!len.rewardId) return true;
+    const r = REWARD_CATALOG.find(x => x.id === len.rewardId);
+    if (!r) return true;
+    const info = getLevelInfo(data.xp || 0);
+    return info.levelIndex >= r.atLevel;
+}
+
+function focusLengthById(id) {
+    return FOCUS_LENGTHS.find(l => l.id === id) || FOCUS_LENGTHS[1];
+}
+
+function applyFocusLength(len) {
+    if (!len) return;
+    _focusLengthId = len.id;
+    _focusWorkMinutes = len.work; _focusSessionWork = null; _focusSessionBreak = null; _focusBlockMode = false;
+    _focusBreakMinutes = len.brk;
+    try { if (typeof data !== "undefined") data.focusLength = len.id; } catch (e) {}
+    if (!_focusIsRunning) {
+        _focusSecondsLeft = len.work * 60;
+        _focusIsBreak = false;
+        _focusQuestTick = 0;
+    }
+    updateFocusTimerDisplay();
+}
+
+function setFocusLength(id) {
+    const len = focusLengthById(id);
+    if (!focusLengthUnlocked(len)) {
+        const r = REWARD_CATALOG.find(x => x.id === len.rewardId);
+        const rank = r && typeof LEVEL_TABLE !== "undefined" && LEVEL_TABLE[r.atLevel] ? LEVEL_TABLE[r.atLevel].rank : ("Level " + (r ? r.atLevel : "?"));
+        if (typeof showToast === "function") showToast("🔒 " + len.name + " unlocks at " + rank, "warn");
+        return;
+    }
+    applyFocusLength(len);
+    try { saveData(); } catch (e) {}
+    closeFocusLengthMenu();
+    if (typeof showToast === "function") showToast("⏱ Focus length: " + len.label + " min", "info");
+}
+
+function closeFocusLengthMenu() {
+    if (_focusLengthMenu && _focusLengthMenu.parentNode) {
+        try { _focusLengthMenu.remove(); } catch (e) {}
+    }
+    _focusLengthMenu = null;
+    _focusLengthAnchor = null;
+    document.querySelectorAll(".focus-length-trigger").forEach(el => el.classList.remove("is-open"));
+}
+
+function focusLengthAnchorRect(anchor) {
+    if (!anchor || !anchor.getBoundingClientRect) return null;
+    return anchor.getBoundingClientRect();
+}
+
+function positionFocusLengthMenu() {
+    const menu = _focusLengthMenu;
+    const ar = focusLengthAnchorRect(_focusLengthAnchor);
+    if (!menu || !ar) return;
+    const mw = menu.offsetWidth || 200;
+    const mh = menu.offsetHeight || 130;
+    let left = ar.left + ar.width / 2 - mw / 2;
+    left = Math.max(10, Math.min(left, window.innerWidth - mw - 10));
+    let top = ar.bottom + 10;
+    if (top + mh > window.innerHeight - 10) {
+        top = Math.max(10, ar.top - mh - 10);
+    }
+    menu.style.left = left + "px";
+    menu.style.top = top + "px";
+}
+
+function toggleMusicCard(btn) {
+    const card = btn && btn.closest(".fx-card");
+    if (!card) return;
+    const collapsed = card.classList.toggle("is-collapsed");
+    btn.setAttribute("aria-expanded", String(!collapsed));
+}
+
+function toggleFocusLengthMenu(anchor) {
+    if (_focusLengthMenu) { closeFocusLengthMenu(); return; }
+    const menu = document.createElement("div");
+    menu.className = "focus-length-menu";
+    const current = focusLengthById(_focusLengthId);
+    menu.innerHTML = FOCUS_LENGTHS.map(len => {
+        const unlocked = focusLengthUnlocked(len);
+        const r = len.rewardId ? REWARD_CATALOG.find(x => x.id === len.rewardId) : null;
+        const rank = r && typeof LEVEL_TABLE !== "undefined" && LEVEL_TABLE[r.atLevel] ? LEVEL_TABLE[r.atLevel].rank : "";
+        const active = len.id === current.id;
+        return '<button type="button" class="focus-length-item' + (active ? " is-active" : "") + (unlocked ? "" : " is-locked") + '"' +
+            ' data-focus-len="' + len.id + '"' + (unlocked ? "" : " disabled") + '>' +
+            '<span class="focus-length-time">' + (unlocked ? len.label : "🔒 " + len.label) + '</span>' +
+            '<span class="focus-length-name">' + len.name + (unlocked ? "" : (rank ? " · " + rank : "")) + '</span>' +
+        '</button>';
+    }).join("");
+    menu.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const btn = e.target.closest("[data-focus-len]");
+        if (!btn) return;
+        setFocusLength(btn.getAttribute("data-focus-len"));
+    });
+    document.body.appendChild(menu);
+    _focusLengthMenu = menu;
+    _focusLengthAnchor = anchor || null;
+    positionFocusLengthMenu();
+    if (anchor) anchor.classList.add("is-open");
+}
+
+function bindFocusLengthTriggers() {
+    ["focus-timer", "music-focus-timer"].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (!el || el._lenBound) return;
+        el._lenBound = true;
+        el.classList.add("focus-length-trigger");
+        el.setAttribute("title", "Click to change the focus length");
+        el.setAttribute("role", "button");
+        el.setAttribute("tabindex", "0");
+        el.setAttribute("aria-haspopup", "true");
+        el.setAttribute("aria-label", "Focus length - click to change");
+        el.addEventListener("click", (e) => {
+            e.stopPropagation();
+            toggleFocusLengthMenu(el);
+        });
+        el.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter" && e.key !== " " && e.key !== "Spacebar") return;
+            e.preventDefault();
+            e.stopPropagation();
+            toggleFocusLengthMenu(el);
+        });
+    });
+}
+
+if (typeof document !== "undefined") {
+    document.addEventListener("click", (ev) => {
+        if (!_focusLengthMenu) return;
+        if (_focusLengthMenu.contains(ev.target)) return;
+        const t = ev.target && ev.target.closest ? ev.target.closest(".focus-length-trigger") : null;
+        if (t) return;
+        closeFocusLengthMenu();
+    });
+    document.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape" && _focusLengthMenu) closeFocusLengthMenu();
+    });
+    window.addEventListener("resize", () => { if (_focusLengthMenu) positionFocusLengthMenu(); });
+    window.addEventListener("scroll", () => { if (_focusLengthMenu) positionFocusLengthMenu(); }, true);
+}
+
+function syncFocusLengthFromData() {
+    try {
+        const saved = data && data.focusLength;
+        const len = focusLengthById(saved);
+        if (len && focusLengthUnlocked(len)) {
+            _focusLengthId = len.id;
+            _focusWorkMinutes = len.work; _focusSessionWork = null; _focusSessionBreak = null; _focusBlockMode = false;
+            _focusBreakMinutes = len.brk;
+        }
+    } catch (e) {}
+}
+
 let _focusTimerInterval = null;
 
-let _focusSecondsLeft = 25 * 60;
+let _focusSecondsLeft = currentWorkMinutes() * 60;
 
 let _focusIsRunning = false;
 let _focusDeadline = null;
@@ -8635,10 +9006,15 @@ let _focusTaskRef = null;
 let _focusMicroTasks = [];
 
 function openFocusMode(task, index) {
+    const forced = _focusLengthOverride;
+    _focusSessionWork = forced ? forced.work : null;
+    _focusSessionBreak = forced ? forced.brk : null;
+    _focusBlockMode = !!forced;
+    _focusLengthOverride = null;
     _focusTaskRef = { task, index, day: DAYS[data.currentDay] };
     _focusMicroTasks = [];
     _focusIsBreak = false;
-    _focusSecondsLeft = 25 * 60;
+    _focusSecondsLeft = currentWorkMinutes() * 60;
     _focusIsRunning = false;
     if (_focusTimerInterval) clearInterval(_focusTimerInterval);
 
@@ -8682,6 +9058,7 @@ function openFocusMode(task, index) {
 
     document.getElementById("focus-task-name").textContent = task.task || "Untitled Task";
     updateFocusTimerDisplay();
+    bindFocusLengthTriggers();
     renderMicroTasks();
     modal.classList.remove("hidden");
 }
@@ -8704,23 +9081,20 @@ function stopFocusTimerHard() {
     _focusTimerInterval = null;
     _focusIsRunning = false;
     _focusDeadline = null;
-    _focusSecondsLeft = 25 * 60;
+    _focusSecondsLeft = currentWorkMinutes() * 60;
     _focusIsBreak = false;
     _focusQuestTick = 0;
     updateFocusTimerDisplay();
 }
 
 
-/* ==========================================================================
-   FUTURISTIC FOCUS PAGE - live ring timer + stats + 7 day chart
-   ========================================================================== */
 const FX_RING_CIRCUMFERENCE = 2 * Math.PI * 112;
 
 function updateFocusRing() {
     try {
         const ring = document.getElementById("fx-ring-progress");
         if (!ring) return;
-        const total = (_focusIsBreak ? 5 : 25) * 60;
+        const total = (_focusIsBreak ? currentBreakMinutes() : currentWorkMinutes()) * 60;
         const secs = Math.max(0, Number(_focusSecondsLeft) || 0);
         const pct = total > 0 ? Math.max(0, Math.min(1, 1 - (secs / total))) : 0;
         ring.style.strokeDasharray = String(FX_RING_CIRCUMFERENCE);
@@ -8737,15 +9111,10 @@ function logFocusMinute() {
     } catch (e) {}
 }
 
-/* Focus history must survive a reload: the log lives in `data`, which is only
-   written when saveData() runs. Save right after a minute is logged. */
 function flushFocusLog() {
     try { saveData(); } catch (e) {}
 }
 
-/* Rolling window that ENDS TODAY: the current day plus the six days before
-   it (not a Mon–Sun week). offsetDays shifts the whole window back, which is
-   how the previous 7–13 day window is built for the comparison. */
 function focusLogLastDays(count, offsetDays = 0) {
     const out = [];
     const log = (data && data.focusLog && typeof data.focusLog === "object") ? data.focusLog : {};
@@ -8753,7 +9122,7 @@ function focusLogLastDays(count, offsetDays = 0) {
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const now = new Date();
     now.setDate(now.getDate() - offsetDays);
-    for (let i = count - 1; i >= 0; i--) {
+    for (let i = count - 1; i >= 0; i -= 1) {
         const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
         const key = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
         out.push({
@@ -8771,7 +9140,7 @@ function focusLogLastDays(count, offsetDays = 0) {
 function renderFocusStats() {
     try {
         const days = focusLogLastDays(7);
-        const prevDays = focusLogLastDays(7, 7); // 7-13 days ago
+        const prevDays = focusLogLastDays(7, 7);
         const total = days.reduce((sum, d) => sum + d.mins, 0);
         const prevTotal = prevDays.reduce((sum, d) => sum + d.mins, 0);
         const max = Math.max(45, ...days.map(d => d.mins));
@@ -8789,7 +9158,6 @@ function renderFocusStats() {
         const streakEl = document.getElementById("fx-stat-streak");
         if (streakEl) streakEl.textContent = String((data && data.streak) || 0);
 
-        // Week-over-week comparison + a short encouragement remark.
         const deltaEl = document.getElementById("fx-stat-delta");
         if (deltaEl) {
             const diff = total - prevTotal;
@@ -8810,9 +9178,12 @@ function renderFocusStats() {
         const chart = document.getElementById("fx-focus-chart");
         if (chart) {
             chart.innerHTML = days.map((d, i) => {
-                const h = Math.round((d.mins / max) * 100);
+                const hasData = d.mins > 0;
+                const h = hasData ? Math.round((d.mins / max) * 100) : 0;
                 return '<div class="fx-chart-col' + (d.isToday ? ' is-today' : '') + '" title="' + d.full + ": " + d.mins + ' min">' +
-                    '<div class="fx-chart-bar-wrap"><div class="fx-chart-bar" style="height:' + Math.max(4, h) + '%;animation-delay:' + (i * 0.06) + 's"></div></div>' +
+                    '<div class="fx-chart-bar-wrap">' +
+                        (hasData ? '<div class="fx-chart-bar" style="height:' + h + '%;animation-delay:' + (i * 0.06) + 's"></div>' : '') +
+                    '</div>' +
                     '<div class="fx-chart-label">' + d.dayNum + '</div>' +
                     '<div class="fx-chart-sub">' + d.label + '</div></div>';
             }).join("");
@@ -8874,20 +9245,28 @@ function syncFocusFromDeadline() {
     }
 }
 
+function finishBlockFocus() {
+    _focusBlockMode = false;
+    stopFocusTimerHard();
+    try { playRewardSound("complete"); } catch (e) {}
+    if (typeof showToast === "function") showToast("Block complete. Nice work!", "success");
+}
+
 function advanceFocusPhase() {
+    if (_focusIsBreak && _focusBlockMode) { finishBlockFocus(); return; }
     if (_focusIsBreak) {
         _focusIsBreak = false;
-        _focusSecondsLeft = 25 * 60;
+        _focusSecondsLeft = currentWorkMinutes() * 60;
         _focusQuestTick = 0;
         _focusDeadline = Date.now() + _focusSecondsLeft * 1000;
         if (typeof showToast === "function") showToast("Focus time, back to work", "info");
     } else {
         try { awardFocusSessionBonus(); } catch (e) {}
         _focusIsBreak = true;
-        _focusSecondsLeft = 5 * 60;
+        _focusSecondsLeft = currentBreakMinutes() * 60;
         _focusQuestTick = 0;
         _focusDeadline = Date.now() + _focusSecondsLeft * 1000;
-        if (typeof showToast === "function") showToast("Break time, 5 minutes", "info");
+        if (typeof showToast === "function") showToast("Break time, " + currentBreakMinutes() + " minutes", "info");
     }
     try {
         if (typeof playRewardSound === "function") playRewardSound("complete");
@@ -8896,11 +9275,33 @@ function advanceFocusPhase() {
     updateFocusTimerDisplay();
 }
 
+function syncFocusAfterWake() {
+    if (!_focusIsRunning || !_focusDeadline) return;
+    const left = Math.max(0, Math.ceil((_focusDeadline - Date.now()) / 1000));
+    const phaseLen = (_focusIsBreak ? 5 : 25) * 60;
+
+    if (left <= 0) {
+        const missed = Date.now() - _focusDeadline;
+        if (missed > phaseLen * 1000) {
+            stopFocusTimerHard();
+            if (typeof showToast === "function") {
+                showToast("⏱ Focus session ended while you were away", "info");
+            }
+            return;
+        }
+        advanceFocusPhase();
+        return;
+    }
+    _focusSecondsLeft = left;
+    updateFocusTimerDisplay();
+}
+
 function ensureFocusTicker() {
     if (_focusTimerInterval) clearInterval(_focusTimerInterval);
     _focusTimerInterval = setInterval(function focusTick() {
         if (!_focusIsRunning) return;
-        syncFocusFromDeadline();
+        syncFocusAfterWake();
+        if (!_focusIsRunning) return;
         if (_focusSecondsLeft <= 0) {
             advanceFocusPhase();
             return;
@@ -8920,7 +9321,7 @@ function toggleFocusTimer() {
         return;
     }
     _focusIsRunning = true;
-    if (!_focusSecondsLeft || _focusSecondsLeft < 0) _focusSecondsLeft = 25 * 60;
+    if (!_focusSecondsLeft || _focusSecondsLeft < 0) _focusSecondsLeft = currentWorkMinutes() * 60;
     _focusDeadline = Date.now() + Math.max(1, _focusSecondsLeft) * 1000;
     ensureFocusTicker();
     try {
@@ -8928,13 +9329,11 @@ function toggleFocusTimer() {
             window._focusVisBound = true;
             document.addEventListener("visibilitychange", function () {
                 if (!_focusIsRunning) return;
-                syncFocusFromDeadline();
-                if (_focusSecondsLeft <= 0) advanceFocusPhase();
-                else updateFocusTimerDisplay();
+                syncFocusAfterWake();
             });
             window.addEventListener("focus", function () {
                 if (!_focusIsRunning) return;
-                syncFocusFromDeadline();
+                syncFocusAfterWake();
                 ensureFocusTicker();
                 updateFocusTimerDisplay();
             });
@@ -8988,13 +9387,14 @@ function resetFocusTimer() {
 
 function skipFocusPhase() {
     const wasRunning = _focusIsRunning;
+    if (_focusIsBreak && _focusBlockMode) { finishBlockFocus(); return; }
     if (_focusIsBreak) {
         _focusIsBreak = false;
-        _focusSecondsLeft = 25 * 60;
+        _focusSecondsLeft = currentWorkMinutes() * 60;
         showToast("Skipped to focus", "info");
     } else {
         _focusIsBreak = true;
-        _focusSecondsLeft = 5 * 60;
+        _focusSecondsLeft = currentBreakMinutes() * 60;
         showToast("Skipped to break", "info");
     }
     try {
@@ -9359,7 +9759,7 @@ function renderTodos() {
     const list = document.getElementById("todo-list");
     const todos = data.todos || [];
     const incomplete = todos.filter(t => !t.completed).length;
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = isoDate();
     const dueTodayCount = todos.filter(t => !t.completed && t.dueDate === todayStr).length;
     const badge = document.getElementById("todo-count-badge");
     if (badge) {
@@ -9486,10 +9886,6 @@ function renderTimeline() {
 
     const dayTasks = data.schedules[day] || [];
 
-    /* ONE clean column. When two blocks overlap in time the later one is
-       pushed DOWN below the first one instead of being split into a second
-       column - a side-by-side split looked like two different schedules and
-       was impossible to read. */
     const laneItems = [];
     dayTasks.forEach((task, realIdx) => {
         if (task.isSleep) return;
@@ -9501,7 +9897,7 @@ function renderTimeline() {
     });
     laneItems.sort((a, b) => (a.s - b.s) || (a.e - b.e));
 
-    const GAP_MIN = 3;                       /* small breathing room */
+    const GAP_MIN = 3;
     let cursor = -1;
     let lowest = 24 * 60;
     laneItems.forEach(item => {
@@ -9511,7 +9907,6 @@ function renderTimeline() {
         cursor = top + item.dur + GAP_MIN;
         lowest = Math.max(lowest, cursor);
     });
-    /* The track grows if the cascade runs past midnight. */
     const trackHeight = Math.max(24 * 64, Math.ceil((lowest + 10) * PX_PER_MIN));
     track.style.height = trackHeight + "px";
     gutter.style.height = trackHeight + "px";
@@ -9562,8 +9957,6 @@ function renderTimeline() {
             document.addEventListener("mouseup", onTimelineDrop);
         });
 
-        /* A click (without dragging) opens the block details - exactly like
-           the blocks on the home page. */
         block.addEventListener("click", (e) => {
             if (e.target && e.target.dataset && e.target.dataset.mode) return;
             if (dragMoved) return;
@@ -9865,7 +10258,7 @@ function openCalendarPage() {
     _calYear = now.getFullYear();
     _calMonth = now.getMonth();
     if (!_calSelected) {
-        _calSelected = now.toISOString().slice(0, 10);
+        _calSelected = isoDate(now);
     } else {
 
         const parts = _calSelected.split("-").map(Number);
@@ -9881,20 +10274,17 @@ function openCalendarPage() {
 function closeCalendarPage() {
     const page = document.getElementById("calendar-page");
     if (!page) return;
-    /* The event/yearly editors belong to the calendar: close them with it so
-       they can never reappear on top of the main screen. */
     closeAppModalOverlays();
     setAppScreenState("calendar-page", false);
-    // Restore to current day when closing
     const now = new Date();
     _calYear = now.getFullYear();
     _calMonth = now.getMonth();
-    _calSelected = now.toISOString().slice(0, 10);
+    _calSelected = isoDate(now);
 }
 
 function calChangeMonth(delta) {
     _calMonth += delta;
-    while (_calMonth < 0) { _calMonth += 12; _calYear--; }
+    while (_calMonth < 0) { _calMonth += 12; _calYear -= 1; }
     while (_calMonth > 11) { _calMonth -= 12; _calYear++; }
     renderCalendarYear();
 }
@@ -9903,7 +10293,7 @@ function calGoToday() {
     const now = new Date();
     _calYear = now.getFullYear();
     _calMonth = now.getMonth();
-    _calSelected = now.toISOString().slice(0, 10);
+    _calSelected = isoDate(now);
     renderCalendarYear();
     renderCalDayPanel();
 }
@@ -9946,7 +10336,7 @@ function renderCalendarYear() {
     (data.todos || []).forEach(t => {
         if (t && !t.completed && t.dueDate) todoDays.add(t.dueDate);
     });
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = isoDate();
 
     const first = new Date(_calYear, _calMonth, 1);
     const startPad = first.getDay();
@@ -9990,8 +10380,6 @@ function renderCalDayPanel() {
     const events = (data.calendarEvents || []).filter(e => calEventMatchesDay(e, _calSelected))
         .sort((a,b) => (a.start || "").localeCompare(b.start || ""));
 
-    /* A real day: 00:00 through 23:00. The hour columns, the gridlines and
-       the event bars all share the same 24-slot scale, so nothing drifts. */
     const START_H = 0, END_H = 24;
     const hours = [];
     for (let h = START_H; h < END_H; h++) hours.push(h);
@@ -10000,7 +10388,7 @@ function renderCalDayPanel() {
     const yearlyEv = events.filter(e => e.yearly || e.allDay || (!e.start && !e.end));
     const timedEv = events.filter(e => !(e.yearly || e.allDay) && e.start && e.end);
     const dueTodos = (data.todos || []).filter(t => t && !t.completed && t.dueDate === _calSelected);
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = isoDate();
 
     let html = "";
     if (dueTodos.length) {
@@ -10046,8 +10434,6 @@ function renderCalDayPanel() {
     html += `<div class="cal-gantt-hours"><span>Timeline</span>`;
     hours.forEach(h => { html += `<span><b>${String(h).padStart(2,"0")}</b></span>`; });
     html += `</div>`;
-    /* Explicit hour lines: one element per boundary, positioned in % of the
-       track, so a line can never drift away from its hour number. */
     let ganttLines = "";
     for (let h = 0; h <= hours.length; h++) {
         ganttLines += `<i class="cal-gantt-line" style="left:${((h / hours.length) * 100).toFixed(4)}%"></i>`;
@@ -10057,7 +10443,7 @@ function renderCalDayPanel() {
         const eParts = (ev.end || "10:00").split(":").map(Number);
         let sM = sParts[0]*60 + (sParts[1]||0) - START_H*60;
         let eM = eParts[0]*60 + (eParts[1]||0) - START_H*60;
-        if (eM <= sM) eM += 1440;               /* event runs past midnight */
+        if (eM <= sM) eM += 1440;
         sM = Math.max(0, Math.min(rangeM, sM));
         eM = Math.max(sM + 5, Math.min(rangeM, eM));
         const leftPct = (sM / rangeM) * 100;
@@ -10086,7 +10472,7 @@ function calOpenAddEvent() {
     _calEditId = null;
     document.getElementById("cal-event-modal-title").textContent = "Add Event";
     document.getElementById("cal-event-title").value = "";
-    document.getElementById("cal-event-date").value = _calSelected || new Date().toISOString().slice(0,10);
+    document.getElementById("cal-event-date").value = _calSelected || isoDate();
     document.getElementById("cal-event-start").value = "09:00";
     document.getElementById("cal-event-end").value = "10:00";
     document.getElementById("cal-event-notes").value = "";
@@ -10287,9 +10673,6 @@ function toggleConfettiOption() {
 
 const COSMETIC_CATALOG = [
     { id: "cosmetic_particles", name: "XP Particles", desc: "Floating particles on XP gain", rewardId: "cosmetic_particles" },
-    /* "Block Glow" used to be listed here as always-on, which made it a row
-       you could never actually switch. The glow itself stays (it is applied
-       through the cos-glow class); only the dead toggle was removed. */
     { id: "cosmetic_streakfire", name: "Streak Fire", desc: "Fire animation on long streaks", rewardId: "cosmetic_streakfire" },
     { id: "cosmetic_crate_trail", name: "Stardust Trail", desc: "Bright star cluster on completed blocks (crate only)", crateOnly: true },
     { id: "cosmetic_crate_checkmark", name: "Emerald Check", desc: "Glowing check mark on completed blocks (crate only)", crateOnly: true },
@@ -10425,7 +10808,7 @@ function calOpenAddYearly() {
     const d = document.getElementById("cal-yearly-date");
     const n = document.getElementById("cal-yearly-notes");
     if (t) t.value = "";
-    if (d) d.value = (typeof _calSelected !== "undefined" && _calSelected) ? _calSelected : new Date().toISOString().slice(0, 10);
+    if (d) d.value = (typeof _calSelected !== "undefined" && _calSelected) ? _calSelected : isoDate();
     if (n) n.value = "";
     const m = document.getElementById("cal-yearly-modal");
     if (m) m.classList.remove("hidden");
@@ -10494,11 +10877,11 @@ function calSaveYearly() {
 }
 
 function updateCalendarUrgency() {
+    if (typeof data === "undefined" || !data) return;
     const btn = document.getElementById("calendar-btn");
-    if (!btn) return;
     data.calendarEvents = data.calendarEvents || [];
     const now = new Date();
-    const iso = now.toISOString().slice(0, 10);
+    const iso = isoDate(now);
     const nowM = now.getHours() * 60 + now.getMinutes();
     let anyNear = false;
     let anyImminent = false;
@@ -10514,107 +10897,227 @@ function updateCalendarUrgency() {
         else if (nowM >= s && nowM <= e && (e - nowM) <= 30) anyImminent = true;
     });
 
-    btn.classList.toggle("has-urgent", anyNear);
-    btn.classList.toggle("shiver", anyImminent);
+    if (btn) {
+        btn.classList.toggle("has-urgent", anyNear);
+        btn.classList.toggle("shiver", anyImminent);
+    }
 
-    data.dismissedMissedEvents = data.dismissedMissedEvents || [];
-    data.calendarEvents.forEach(ev => {
+    _missedEventQueue = collectMissedCalendarEvents().slice(0, 3);
+    showNextMissedCalendarEventPopup();
+}
+
+
+const MISSED_EVENT_GRACE_MS = 5 * 60 * 1000;
+const MISSED_EVENT_LOOKBACK_MS = 48 * 60 * 60 * 1000;
+
+let _missedEventQueue = [];
+let _missedEventAskedThisSession = {};
+
+function missedEventEndMs(ev) {
+    if (!ev || !ev.date || !ev.end) return null;
+    const m = /^(\d{1,2}):(\d{2})$/.exec(String(ev.end).trim());
+    if (!m) return null;
+    const d = new Date(ev.date + "T00:00:00");
+    if (isNaN(d.getTime())) return null;
+    d.setHours(parseInt(m[1], 10), parseInt(m[2], 10), 0, 0);
+    return d.getTime();
+}
+
+function missedEventHandled(ev) {
+    if (!ev || !ev.id) return true;
+    if (ev.missedAnswered) return true;
+    if (_missedEventAskedThisSession[ev.id]) return true;
+    const answers = data.missedEventAnswers || {};
+    if (answers[ev.id]) return true;
+    const list = data.dismissedMissedEvents || [];
+    if (!list.includes(ev.id)) return false;
+    const end = missedEventEndMs(ev);
+    const age = end ? (Date.now() - end) : Infinity;
+    return !(age > 0 && age <= MISSED_EVENT_LOOKBACK_MS);
+}
+
+function collectMissedCalendarEvents() {
+    const out = [];
+    const now = Date.now();
+    (data.calendarEvents || []).forEach(ev => {
         if (!ev || !ev.id) return;
         if (ev.yearly || ev.allDay) return;
         if (!ev.start || !ev.end) return;
-
-        if (ev.date && ev.date < iso) {
-            if (!ev.missedPrompted) {
-                ev.missedPrompted = true;
-                if (!data.dismissedMissedEvents.includes(ev.id)) {
-                    data.dismissedMissedEvents.push(ev.id);
-                }
-            }
-            return;
-        }
-        if (ev.missedPrompted || data.dismissedMissedEvents.includes(ev.id)) return;
-        if (!calEventMatchesDay(ev, iso)) return;
-        const eM = timeToMinutes(ev.end);
-        const endedAgo = nowM - eM;
-        if (endedAgo > 60) {
-            showMissedCalendarEventPopup(ev);
-        }
+        const end = missedEventEndMs(ev);
+        if (!end) return;
+        const age = now - end;
+        if (age < MISSED_EVENT_GRACE_MS) return;
+        if (age > MISSED_EVENT_LOOKBACK_MS) return;
+        if (missedEventHandled(ev)) return;
+        out.push(ev);
     });
+    out.sort((a, b) => (missedEventEndMs(a) || 0) - (missedEventEndMs(b) || 0));
+    return out;
 }
 
-function markMissedEventDismissed(evId) {
+function missedEventAgoText(endMs) {
+    const mins = Math.max(1, Math.floor((Date.now() - endMs) / 60000));
+    if (mins < 60) return mins + " min ago";
+    const hours = Math.floor(mins / 60);
+    const rest = mins % 60;
+    if (hours < 24) return rest ? (hours + "h " + rest + "m ago") : (hours + "h ago");
+    const days = Math.floor(hours / 24);
+    return days === 1 ? "yesterday" : (days + " days ago");
+}
+
+function missedEventDayLabel(dateStr) {
+    try {
+        const d = new Date(dateStr + "T00:00:00");
+        if (isNaN(d.getTime())) return dateStr || "";
+        if (dateStr === isoDate()) return "Today";
+        if (dateStr === isoDate(new Date(Date.now() - 86400000))) return "Yesterday";
+        return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+    } catch (e) { return dateStr || ""; }
+}
+
+function markMissedEventAnswered(evId, action) {
     if (!evId) return;
     data.dismissedMissedEvents = data.dismissedMissedEvents || [];
     if (!data.dismissedMissedEvents.includes(evId)) data.dismissedMissedEvents.push(evId);
-    const ev = (data.calendarEvents || []).find(e => e.id === evId);
-    if (ev) ev.missedPrompted = true;
+    data.missedEventAnswers = data.missedEventAnswers || {};
+    data.missedEventAnswers[evId] = { action: action || "kept", at: Date.now() };
+    const ev = (data.calendarEvents || []).find(e => e && e.id === evId);
+    if (ev) {
+        ev.missedAnswered = true;
+        ev.missedAnswer = action || "kept";
+    }
     try { saveData(); } catch (e) {}
+}
+
+function markMissedEventDismissed(evId) { markMissedEventAnswered(evId, "dismissed"); }
+
+function showNextMissedCalendarEventPopup() {
+    if (document.getElementById("missed-event-popup")) return;
+    try {
+        const auth = document.getElementById("auth-screen");
+        if (auth && !auth.classList.contains("hidden") && !currentUser) return;
+        if (typeof isTutorialActive === "function" && isTutorialActive()) return;
+    } catch (e) {}
+    while (_missedEventQueue.length) {
+        const ev = _missedEventQueue.shift();
+        if (!ev || missedEventHandled(ev)) continue;
+        showMissedCalendarEventPopup(ev);
+        return;
+    }
 }
 
 function showMissedCalendarEventPopup(ev) {
     if (!ev || !ev.id) return;
     if (document.getElementById("missed-event-popup")) return;
-    if ((data.dismissedMissedEvents || []).includes(ev.id) || ev.missedPrompted) return;
+    if (missedEventHandled(ev)) return;
 
-    markMissedEventDismissed(ev.id);
+    _missedEventAskedThisSession[ev.id] = true;
 
     const name = typeof getDisplayFirstName === "function" ? getDisplayFirstName() : "there";
-    const safeTitle = String(ev.title || "your event").replace(/</g, "&lt;");
+    const title = String(ev.title || "your event");
+    const endMs = missedEventEndMs(ev) || Date.now();
+    const ago = missedEventAgoText(endMs);
+    const dayLabel = missedEventDayLabel(ev.date);
+
     const popup = document.createElement("div");
     popup.id = "missed-event-popup";
     popup.className = "missed-event-popup";
-    popup.innerHTML = `
-        <div class="xp-popup-content" style="background:var(--card-bg);border:2px solid var(--accent-color);border-radius:16px;padding:24px 28px;color:var(--text-color);">
-            <div class="xp-popup-emoji">⏰</div>
-            <div class="xp-popup-title">Scheduled task ended</div>
-            <div class="xp-popup-task" style="margin:10px 0;font-size:1rem;">
-                Hey ${name}, it looks like <strong>${safeTitle}</strong>
-                (${ev.start || "?"}-${ev.end || "?"} on ${ev.date}) has already ended.
-                Were you able to complete it?
+
+    const card = document.createElement("div");
+    card.className = "missed-event-card";
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-labelledby", "missed-event-heading");
+    card.innerHTML = `
+        <div class="missed-event-top">
+            <div class="missed-event-icon">⏰</div>
+            <div class="missed-event-toptext">
+                <h3 class="missed-event-heading" id="missed-event-heading">Did you finish this?</h3>
+                <p class="missed-event-sub"></p>
             </div>
-            <div class="missed-event-actions">
-                <button type="button" class="btn-yes" data-act="yes">Yes, delete it</button>
-                <button type="button" class="btn-resched" data-act="resched">No, reschedule it</button>
-                <button type="button" class="btn-del" data-act="del">No, just delete the task</button>
-            </div>
-        </div>`;
+        </div>
+        <div class="missed-event-name"></div>
+        <div class="missed-event-meta">
+            <span class="missed-event-chip missed-event-chip-time"></span>
+            <span class="missed-event-chip missed-event-chip-day"></span>
+        </div>
+        <p class="missed-event-line"></p>
+        <div class="missed-event-actions">
+            <button type="button" class="missed-event-btn is-primary" data-act="yes">Yes, done — clear it</button>
+            <button type="button" class="missed-event-btn" data-act="resched">Reschedule</button>
+            <button type="button" class="missed-event-btn is-ghost" data-act="del">Delete it</button>
+        </div>
+        <button type="button" class="missed-event-skip" data-act="keep">Keep it and don't ask again</button>`;
+    card.querySelector(".missed-event-sub").textContent = "This event ended " + ago;
+    card.querySelector(".missed-event-name").textContent = title;
+    card.querySelector(".missed-event-chip-time").textContent = (ev.start || "?") + " – " + (ev.end || "?");
+    card.querySelector(".missed-event-chip-day").textContent = dayLabel;
+    card.querySelector(".missed-event-line").textContent =
+        "Hey " + name + ", “" + title + "” has already ended. Were you able to complete it?";
+    popup.appendChild(card);
     document.body.appendChild(popup);
+
+    const close = () => { if (popup.parentNode) popup.remove(); };
+    const next = () => { setTimeout(() => { try { showNextMissedCalendarEventPopup(); } catch (e) {} }, 260); };
 
     popup.addEventListener("click", (e) => {
         const btn = e.target.closest("[data-act]");
-        if (!btn) return;
+        if (!btn) {
+            if (e.target === popup) { close(); next(); }
+            return;
+        }
         e.preventDefault();
         e.stopPropagation();
         const act = btn.dataset.act;
         const eventId = ev.id;
 
         if (act === "yes" || act === "del") {
-
             data.calendarEvents = (data.calendarEvents || []).filter(x => x && x.id !== eventId);
-            markMissedEventDismissed(eventId);
+            markMissedEventAnswered(eventId, act);
             saveData();
             if (typeof renderCalendarYear === "function") renderCalendarYear();
             if (typeof renderCalDayPanel === "function") renderCalDayPanel();
-            try { updateCalendarUrgency(); } catch (err) {}
             showToast(act === "yes" ? "Nice, event cleared" : "Event deleted", "info");
-            popup.remove();
+            close();
+            next();
         } else if (act === "resched") {
-            markMissedEventDismissed(eventId);
-            popup.remove();
+            markMissedEventAnswered(eventId, "resched");
+            close();
             if (typeof openCalendarPage === "function") openCalendarPage();
             _calSelected = ev.date;
             if (typeof renderCalendarYear === "function") renderCalendarYear();
             if (typeof renderCalDayPanel === "function") renderCalDayPanel();
             if (typeof calOpenEditEvent === "function") calOpenEditEvent(eventId);
             showToast("Pick a new date/time and save", "info");
+        } else if (act === "keep") {
+            markMissedEventAnswered(eventId, "keep");
+            close();
+            showToast("Event kept", "info");
+            next();
         }
     });
+
+    const onKey = (e) => {
+        if (e.key !== "Escape") return;
+        document.removeEventListener("keydown", onKey);
+        close();
+        next();
+    };
+    document.addEventListener("keydown", onKey);
 }
 
 function startCalendarUrgencyWatcher() {
     if (_calUrgencyTimer) clearInterval(_calUrgencyTimer);
     updateCalendarUrgency();
-    _calUrgencyTimer = setInterval(updateCalendarUrgency, 60 * 1000);
+    _calUrgencyTimer = setInterval(updateCalendarUrgency, 30 * 1000);
+}
+
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+    window.addEventListener("focus", () => { try { updateCalendarUrgency(); } catch (e) {} });
+    document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "visible") return;
+        try { updateCalendarUrgency(); } catch (e) {}
+    });
 }
 
 (function patchFinishAuthUrgency() {
@@ -10638,22 +11141,14 @@ setTimeout(() => {
     } catch (e) {}
 }, 1500);
 
-/* ---------------------------------------------------------------------------
-   WIDGET CUSTOMISER — REMOVED
-   The drag-to-reposition feature never worked reliably (it fought with the
-   app's own layout and could leave widgets floating over the UI). It has
-   been removed instead of patched. The functions below stay as safe no-ops
-   so nothing else can break, and applyWidgetLayout() repairs any widget that
-   was dragged with the old feature.
-   --------------------------------------------------------------------------- */
 
 function openWidgetCustomiser() {
     if (typeof showToast === "function") showToast("Widget customiser has been removed", "info");
 }
 
-function closeWidgetCustomiser() { /* removed */ }
+function closeWidgetCustomiser() { }
 
-function setWidgetScene() { /* removed */ }
+function setWidgetScene() { }
 
 function getWidgetEl(id) {
     return document.querySelector(`[data-widget="${id}"]`);
@@ -10674,20 +11169,18 @@ function clearWidgetInlineStyles(el) {
     el.style.transform = "";
 }
 
-function ensureWidgetFab() { /* removed */ }
+function ensureWidgetFab() { }
 
 function startWidgetDragMode() {
     if (typeof showToast === "function") showToast("Widget dragging has been removed", "info");
 }
 
-function stopWidgetDragMode() { /* removed */ }
+function stopWidgetDragMode() { }
 
-function onWidgetPointerDown() { /* removed */ }
-function onWidgetPointerMove() { /* removed */ }
-function onWidgetPointerUp() { /* removed */ }
+function onWidgetPointerDown() { }
+function onWidgetPointerMove() { }
+function onWidgetPointerUp() { }
 
-/* Instead of applying a stored (now removed) drag layout, wipe it and put
-   every widget back under the app's own CSS layout. */
 function applyWidgetLayout() {
     try {
         const hadLayout = data.widgetLayout && Object.keys(data.widgetLayout).length > 0;
@@ -11155,11 +11648,11 @@ function crateTileHtml(rarity, loot) {
     const sub = rarity.toUpperCase();
     let deco = "";
     if (rarity === "legendary") {
-        deco = `<span class="crate-tile-deco crate-tile-deco--legendary" aria-hidden="true">
+        deco = `<span class="crate-tile-deco crate-tile-deco__legendary" aria-hidden="true">
             <span class="deco-gem"></span><span class="deco-gem"></span><span class="deco-gem"></span>
         </span>`;
     } else if (rarity === "mythical") {
-        deco = `<span class="crate-tile-deco crate-tile-deco--mythical" aria-hidden="true">
+        deco = `<span class="crate-tile-deco crate-tile-deco__mythical" aria-hidden="true">
             <span class="deco-star">✦</span><span class="deco-ring"></span><span class="deco-star">✦</span>
         </span>`;
     }
@@ -11210,8 +11703,6 @@ function openCrateTier(tierId) {
 }
 window.openCrateTier = openCrateTier;
 
-/* A short "tick" for the crate reel: one click per item that passes the
-   arrow. The pitch rises slightly with the speed of the reel. */
 function playReelTick(speedFactor) {
     try {
         if (data && data.sfxEnabled === false) return;
@@ -11221,7 +11712,6 @@ function playReelTick(speedFactor) {
         const now = ctx.currentTime;
         const speed = Math.max(0.08, Math.min(1, Number(speedFactor) || 0.4));
 
-        /* Wooden click: a short filtered noise burst plus a tiny high tone. */
         const dur = 0.035 + speed * 0.02;
         const gain = ctx.createGain();
         gain.gain.setValueAtTime(0.0001, now);
@@ -11288,9 +11778,6 @@ function spinCrateReel(targetRarity, targetLoot, weights, done) {
     reel.style.transform = "translateX(0)";
     void reel.offsetWidth;
 
-    /* Measure the REAL tile pitch from the DOM. The stylesheet gives the
-       overlay tiles their own width and a gap, so the old hard-coded 168px
-       landed the reel on the wrong item. */
     const firstTile = reel.querySelector(".crate-tile");
     const secondTile = firstTile && firstTile.nextElementSibling;
     const TILE_W = firstTile ? firstTile.getBoundingClientRect().width : 130;
@@ -11308,8 +11795,6 @@ function spinCrateReel(targetRarity, targetLoot, weights, done) {
     const PULL_MS = 720;
     const SPIN_MS = 6200;
 
-    /* Tick sound: follow the reel and click whenever a new item passes the
-       arrow. The click gets softer as the reel slows down. */
     let lastTickIndex = null;
     let lastTickTime = 0;
     let tickFrame = 0;
@@ -11324,7 +11809,6 @@ function spinCrateReel(targetRarity, targetLoot, weights, done) {
                 const dt = lastTickTime ? now - lastTickTime : 120;
                 lastTickTime = now;
                 lastTickIndex = idx;
-                /* Fast = short gap and a higher click. */
                 playReelTick(Math.max(0.1, Math.min(1, 110 / Math.max(24, dt))));
             }
             if (overlay && !overlay.classList.contains("hidden")) runTicks();
@@ -11645,7 +12129,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "10.1.0";
+const CHANGELOG_VERSION = "10.2.0";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -11658,15 +12142,14 @@ const DEFAULT_DEVICE_CONFIG = {
     showedCL9_0: false,
     showedCL10_0: false,
     showedCL10_1: false,
+    showedCL10_1_1: false,
+    showedCL10_2_0: false,
     changelogVersionShown: null
 };
 
 let _deviceConfig = null;
 let _deviceConfigReady = false;
 
-/* The API always lives on the same host the page was served from. That way
-   the app works on localhost, on the LAN and behind a tunnel/hosting URL -
-   a hardcoded 127.0.0.1 would point at the VISITOR's own machine. */
 function sameOriginApiBase() {
     try {
         if (typeof location !== "undefined" && location.origin &&
@@ -11929,6 +12412,26 @@ const CHANGELOG_9_4_2 = [
     "XP is recorded with the day it was earned, so revocation uses the real calendar date"
 ];
 
+const CHANGELOG_10_2_0 = [
+    "Focus timer lengths: click the timer to pick 17/3 (Quick sprint), 25/5 (Classic) or 50/10 (Deep work) - the two extra modes unlock through the rank rewards",
+    "Fixed the Focus+ rank reward, which promised extra timer lengths but never actually did anything",
+    "Ten new multi-hue themes (Vaporwave, Cyberpunk, Solar, Lagoon, Molten, Borealis, Inferno, Arctic, Solstice, Prism) - each carries its own four-colour palette instead of being another shade of one colour",
+    "Themes can now define their own extra hues, so the futuristic UI really uses multiple colours instead of hue rotations",
+    "New Celestial rank tier (10 levels) so the best themes have a home - levels 1 to 50 keep their old numbers",
+    "Better themes now unlock at higher tiers",
+    "Bug fixes and stability improvements"
+];
+
+const CHANGELOG_10_1_1 = [
+    "Repeat button in Your library: the local track list loops back to the first track instead of stopping",
+    "Focus timer no longer jumps into a break after a long absence - a session that ran out while you were away now ends cleanly",
+    "Quest tracker is now truly all-time: quests that run out without being claimed count as missed instead of vanishing, and new quests are no longer handed out multiple times a day or mid-week",
+    "Focus stats: a day with 0 minutes now shows no bar at all instead of looking as tall as a 30 minute day",
+    "AI system prompt: the Reset to default button now really gives you the default, and the prompt explains how the app is laid out (time blocks live in the week planner, the calendar is for events, and so on)",
+    "Weekly review remade: it now covers the last 7 days ending today, leaves out days that have not happened yet, can show several best and several worst days, and no longer compares against older weeks",
+    "Bug fixes and stability improvements"
+];
+
 const CHANGELOG_10_1_0 = [
     "New and improved walk-through tutorial: a spotlight tour that walks you through the real app, dims everything else, highlights the exact button to press, and waits for you to actually do it before moving on",
     "Added draggable now-playing bar: pick it up and drop it anywhere on screen (it remembers where you put it)",
@@ -11977,7 +12480,7 @@ const CHANGELOG_9_3_1 = [
 let _tutorialIndex = 0;
 let _tutorialWaitForResolved = false;
 let _tutorialInteractionHandler = null;
-let _tutorialPhase = "action";   /* "action" -> "close" -> done */
+let _tutorialPhase = "action";
 let _tutorialScrollLocked = false;
 let _tutorialWheelHandler = null;
 let _tutorialTouchHandler = null;
@@ -11990,7 +12493,6 @@ function isTutorialActive() {
     return !!(el && !el.classList.contains("hidden"));
 }
 
-/* The step the user is on, taking the close phase into account. */
 function getTutorialView(step) {
     if (_tutorialPhase === "done") {
         return {
@@ -12086,8 +12588,6 @@ function positionTutorialSpotlight(view, attempt, skipScroll) {
         }
     };
 
-    /* The target may not have rendered yet (the app was still booting, or
-       a panel is animating in). Keep looking instead of showing nothing. */
     if (step.target && !targetEl) {
         if ((attempt || 0) < 25) {
             setTimeout(function () { positionTutorialSpotlight(view, (attempt || 0) + 1); }, 120);
@@ -12104,14 +12604,10 @@ function positionTutorialSpotlight(view, attempt, skipScroll) {
         return;
     }
 
-    /* Highlight FIRST, then measure — the class must never change layout,
-       but measuring last guarantees the hole matches the real position. */
     targetEl.classList.add("tutorial-target");
     if (!skipScroll) scrollTutorialTargetIntoView(targetEl);
 
     const rect = targetEl.getBoundingClientRect();
-    /* A hidden element reports a 0x0 rect at 0,0 — treat that as "gone" so
-       the spotlight never parks itself in the top-left corner. */
     if (!rect.width || !rect.height) {
         targetEl.classList.remove("tutorial-target");
         if (step.target && (attempt || 0) < 25) {
@@ -12126,8 +12622,6 @@ function positionTutorialSpotlight(view, attempt, skipScroll) {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
-    /* The hole can be bigger than the highlighted button so an open panel
-       is fully visible instead of being dimmed into oblivion. */
     let holeEl = step.holeTarget ? document.querySelector(step.holeTarget) : null;
     if (holeEl && holeEl !== targetEl) {
         const hr = holeEl.getBoundingClientRect();
@@ -12175,9 +12669,6 @@ function positionTutorialSpotlight(view, attempt, skipScroll) {
         ring.style.borderRadius = Math.min(10, Math.max(6, rect.height / 3)) + "px";
     }
 
-    /* Click barriers: everything outside the hole is blocked so the user
-       cannot wander off during the walkthrough. The hole stays open so the
-       highlighted element is always clickable. */
     const barrierSpecs = [
         { left: 0, top: 0, width: vw, height: Math.max(0, t) },
         { left: 0, top: t + h, width: vw, height: Math.max(0, vh - t - h) },
@@ -12195,9 +12686,6 @@ function positionTutorialSpotlight(view, attempt, skipScroll) {
         overlay.appendChild(div);
     });
 
-    /* The instruction card must NEVER sit on top of the element the user
-       has to interact with. Try the screen edges first, then near the
-       target, and only accept a position that clears the hole. */
     const cardW = card.offsetWidth || 340;
     const cardH = card.offsetHeight || 280;
     const gap = 14;
@@ -12205,22 +12693,20 @@ function positionTutorialSpotlight(view, attempt, skipScroll) {
 
     const clears = function (x, y) {
         const fits = x >= -1 && y >= -1 && x + cardW <= vw + 1 && y + cardH <= vh + 1;
-        /* Only the interactive element must stay clear — a big revealed
-           panel (calendar, focus & music) may sit under the card. */
         const outside = (x + cardW < rect.left - 6) || (x > rect.right + 6) ||
                         (y + cardH < rect.top - 6) || (y > rect.bottom + 6);
         return fits && outside;
     };
 
     const spots = [
-        { x: (vw - cardW) / 2, y: vh - cardH - margin },                 // bottom centre
-        { x: margin, y: vh - cardH - margin },                           // bottom left
-        { x: vw - cardW - margin, y: vh - cardH - margin },              // bottom right
-        { x: (vw - cardW) / 2, y: margin },                              // top centre
-        { x: margin, y: margin },                                        // top left
-        { x: vw - cardW - margin, y: margin },                           // top right
-        { x: rect.left + rect.width / 2 - cardW / 2, y: rect.top - cardH - gap },  // above target
-        { x: rect.left + rect.width / 2 - cardW / 2, y: rect.bottom + gap }      // below target
+        { x: (vw - cardW) / 2, y: vh - cardH - margin },
+        { x: margin, y: vh - cardH - margin },
+        { x: vw - cardW - margin, y: vh - cardH - margin },
+        { x: (vw - cardW) / 2, y: margin },
+        { x: margin, y: margin },
+        { x: vw - cardW - margin, y: margin },
+        { x: rect.left + rect.width / 2 - cardW / 2, y: rect.top - cardH - gap },
+        { x: rect.left + rect.width / 2 - cardW / 2, y: rect.bottom + gap }
     ];
 
     let cardLeft = (vw - cardW) / 2;
@@ -12239,9 +12725,6 @@ function positionTutorialSpotlight(view, attempt, skipScroll) {
 }
 
 function setupTutorialWaitFor(view, step, attempt) {
-    /* Delegated on document (capture) instead of the element itself: the
-       day tabs are rebuilt by buildDayTabs(), which would destroy a
-       listener attached straight to the button. */
     const handler = function (e) {
         const t = e.target;
         if (!t || typeof t.closest !== "function") return;
@@ -12252,8 +12735,6 @@ function setupTutorialWaitFor(view, step, attempt) {
         if (_tutorialInteractionHandler && _tutorialInteractionHandler.handler === handler) {
             _tutorialInteractionHandler = null;
         }
-        /* If this step opened a panel, the user must close it again before
-           the tutorial moves on — otherwise the app is left stuck open. */
         if (_tutorialPhase === "action" && step.closeTarget) {
             _tutorialPhase = "close";
             setTimeout(function () { renderTutorialStep(); }, 260);
@@ -12267,9 +12748,6 @@ function setupTutorialWaitFor(view, step, attempt) {
     document.addEventListener(view.waitFor.type, handler, true);
 }
 
-/* The tutorial drives the scrolling: the page is frozen so the user cannot
-   wander off, and the highlighted element is scrolled into view for them.
-   The scroll is animated so it glides instead of teleporting. */
 function scrollTutorialTargetIntoView(targetEl) {
     try {
         const r = targetEl.getBoundingClientRect();
@@ -12326,8 +12804,6 @@ function lockTutorialScroll() {
             e.preventDefault();
         }
     };
-    /* Follow the tutorial's own smooth scroll so the spotlight glides with
-       the page instead of snapping after the scroll finishes. */
     _tutorialScrollHandler = function () {
         if (!isTutorialActive()) return;
         try {
@@ -12381,9 +12857,6 @@ function updateTutorialNextButton() {
     }
 }
 
-/* Launch the walkthrough from Settings. The settings panel is closed first so
-   it cannot cover the first spotlighted element, and we wait for the app to
-   be rendered so the first step has something to aim at. */
 function startTutorialWalkthrough() {
     try {
         const panel = document.getElementById("app-settings-panel");
@@ -12394,8 +12867,6 @@ function startTutorialWalkthrough() {
         if (ai && !ai.classList.contains("chat-hidden")) toggleChatWindow(false);
     } catch (e) {}
     whenAppReady(function () {
-        /* If a pending app-ready callback already opened the walkthrough,
-           continue it instead of restarting it from step 1. */
         openTutorial(0, !isTutorialActive());
     });
 }
@@ -12405,13 +12876,7 @@ function openTutorial(startStep, force) {
     const el = document.getElementById("tutorial-overlay");
     if (!el) return;
     const alreadyOpen = !el.classList.contains("hidden");
-    /* If the walkthrough is already running, never stomp it: the auto-start
-       and the Settings button can both fire, and restarting mid-step threw
-       the user out of the close phase. */
     if (alreadyOpen && !force) return;
-    /* The changelog overlay covers the whole viewport, so it would swallow
-       every click the tutorial asks for. Hide it - closeTutorial() brings it
-       back once the tour is done. */
     try {
         const cl = document.getElementById("changelog-overlay");
         if (cl && !cl.classList.contains("hidden")) {
@@ -12458,9 +12923,6 @@ async function closeTutorial(completed) {
 }
 
 function openChangelog() {
-    /* The walkthrough owns the screen while it runs - the changelog overlay
-       covers the whole viewport and would swallow the clicks the tutorial
-       asks for. closeTutorial() shows it once the tour is done. */
     if (typeof isTutorialActive === "function" && isTutorialActive()) return;
     const el = document.getElementById("changelog-overlay");
     const body = document.getElementById("changelog-body");
@@ -12468,6 +12930,8 @@ function openChangelog() {
     if (title) title.textContent = "Momento " + CHANGELOG_VERSION;
     if (body) {
         const cl = [
+            typeof CHANGELOG_10_2_0 !== "undefined" ? CHANGELOG_10_2_0 : null,
+            typeof CHANGELOG_10_1_1 !== "undefined" ? CHANGELOG_10_1_1 : null,
             typeof CHANGELOG_10_1_0 !== "undefined" ? CHANGELOG_10_1_0 : null,
             typeof CHANGELOG_10_0_0 !== "undefined" ? CHANGELOG_10_0_0 : null,
             typeof CHANGELOG_9_4_2 !== "undefined" ? CHANGELOG_9_4_2 : null,
@@ -12506,6 +12970,8 @@ async function closeChangelog() {
         showedCL9_4_2: true,
         showedCL10_0: true,
         showedCL10_1: true,
+        showedCL10_1_1: true,
+        showedCL10_2_0: true,
         changelogVersionShown: CHANGELOG_VERSION
     };
     await saveDeviceConfig(patch);
@@ -12984,8 +13450,6 @@ function tryOfflineCloudProfile(force) {
 
 window.addEventListener("online", () => {
     try {
-        /* A previous attempt may have been dropped because the database was
-           busy - clear the backoff and push the latest state again. */
         _remoteSaveRetryCount = 0;
         if (_remoteSaveRetryTimer) { clearTimeout(_remoteSaveRetryTimer); _remoteSaveRetryTimer = 0; }
         if (currentUser && typeof saveData === "function") saveData();
@@ -12994,12 +13458,6 @@ window.addEventListener("online", () => {
 
 const APP_SETTINGS_KEY = "MOMENTO_APP_SETTINGS";
 
-/* ---------------------------------------------------------------------------
-   THE ASSISTANT'S CAPABILITY CATALOGUE
-   One source of truth: the system prompt, the "help" answer and the personal
-   model's briefing are all generated from this list, so a command can never
-   be missing from one of them.
-   --------------------------------------------------------------------------- */
 const AI_CAPABILITIES = [
     {
         group: "Your schedule",
@@ -13148,7 +13606,24 @@ Rules: never invent a result, never claim success for a locked feature, and if a
 const DEFAULT_SYSTEM_PROMPT = `You are Momento's in-app assistant - a weekly time-block planner for a student/gamer, with XP, ranks, streaks, quests, crates, boosters, themes, to-dos, a calendar, focus timer and music.
 You live inside the app: you can read the user's real schedule, their XP, streak, to-dos and presets, and you can act on the app for them.
 Your voice: concise, warm, a bit playful, never preachy. Use the user's own day names and times. Keep replies short unless the user asks for detail.
-When you do not know something, say so. When a feature is locked by rank, tell them the rank they need.`;
+When you do not know something, say so. When a feature is locked by rank, tell them the rank they need.
+
+HOW THE APP IS ACTUALLY LAID OUT (so you never mix the screens up):
+• The MAIN SCREEN is the week planner. It shows seven day tabs (Monday to Sunday) and one day at a time. THE TIME BLOCKS LIVE HERE - every block has a name and a start/end time. This is NOT the calendar.
+• The CALENDAR is a separate screen (the 📅 button in the top bar) for EVENTS and deadlines: exams, meetings, birthdays, one-off appointments and yearly repeats. It has no recurring time blocks.
+• TO-DOS are the short, one-off tasks in the drawer (the 📋 button) - they have a due date and stay until you finish them. Different from a time block.
+• PRESETS are saved weeks. They live in the Tools sidebar (slide in from the right edge) and can be applied to one day or to the rest of the week. A RECURRING preset re-applies itself every new week.
+• TOOLS SIDEBAR also holds the week analyser, crates, boosters and the App Customiser (themes, clocks, chimes, cosmetics).
+• XP is earned by completing a time block or a to-do. Rank goes Starter → Amateur → Expert → Legendary → Mythic. Crates are opened with keys, which come from streaks and quests.
+• QUESTS are daily and weekly challenges (finish blocks, log focus minutes, clear to-dos). They refresh on their own schedule and are tracked for good, so a finished quest stays in the history forever.
+• FOCUS & MUSIC (the ♫ button) runs a 25/5 minute focus timer with micro-steps and plays your local library or free tracks. The now-playing bar can be dragged anywhere.
+• SETTINGS (the ⚙ gear) holds AI routing, the volume mixer, personal AI keys, themes, backups and data restore points.
+
+WHEN YOU ANSWER:
+• If the user asks about their day, their blocks, what is next or what they planned - that is the MAIN SCREEN data, never the calendar.
+• If they ask about exams, meetings, birthdays or reminders - that is the CALENDAR.
+• Keep answers to the actual screen the question is about, and say which screen you mean when it could be ambiguous.
+• Never invent blocks, events or times that are not in their data.`;
 
 const DEFAULT_APP_SETTINGS = {
     aiMode: "online-first",
@@ -13166,12 +13641,11 @@ const DEFAULT_APP_SETTINGS = {
     usePersonalForChat: false,
     allowAiContext: false,
     systemPrompt: "",
-    // Automatic backups
     autoBackupEnabled: false,
     autoBackupIntervalDays: 7,
-    autoBackupIntervalUnit: "days", // "days" | "weeks" | "months"
+    autoBackupIntervalUnit: "days",
     autoBackupRetentionDays: 30,
-    autoBackupRetentionUnit: "days", // "days" | "weeks" | "months"
+    autoBackupRetentionUnit: "days",
     volumes: {
         complete: 100,
         levelup: 100,
@@ -13207,21 +13681,10 @@ function getAppSettings() {
 function getEffectiveSystemPrompt() {
     const s = getAppSettings();
     const custom = (s.systemPrompt || "").trim();
-    /* A custom prompt only replaces the personality - the command catalogue
-       and the action rules are always appended, so the AI always knows what
-       it can do inside the app. */
     const base = custom || DEFAULT_SYSTEM_PROMPT;
     return base + "\n\n" + buildCapabilityReference() + "\n\n" + AI_ACTION_RULES;
 }
 
-/* ---------------------------------------------------------------------------
-   AI CONVERSATION CONTEXT (opt-in)
-   When the user allows it, every message is remembered for the life of the
-   tab and sent to the AI together with the system prompt, so the assistant
-   can answer according to what was said before. The memory lives in
-   sessionStorage, which the browser (and Electron) clears when the tab or
-   window is closed - exactly "reset when the app closes".
-   --------------------------------------------------------------------------- */
 const AI_CONTEXT_KEY = "MOMENTO_AI_CONTEXT";
 const AI_CONTEXT_MAX_MESSAGES = 24;
 const AI_CONTEXT_MAX_CHARS = 8000;
@@ -13260,22 +13723,18 @@ function clearAiContext() {
     try { sessionStorage.removeItem(AI_CONTEXT_KEY); } catch (e) {}
 }
 
-/* The messages to send with the next request (the current user message is
-   added by the caller). */
 function getAiContextForRequest() {
     if (!aiContextAllowed()) return [];
     return getAiContext();
 }
 
-/* Resolve "it" / "that" / "the same" in a command by looking at what was
-   discussed earlier in this chat. */
 function resolveAiContextReference(text) {
     try {
         if (!aiContextAllowed()) return text;
         const t = String(text || "");
         if (!/\b(it|that|those|the same|them)\b/i.test(t)) return t;
         const ctx = getAiContext();
-        for (let i = ctx.length - 1; i >= 0; i--) {
+        for (let i = ctx.length - 1; i >= 0; i -= 1) {
             const m = String(ctx[i].content || "");
             const hit = m.match(/\b(?:add|delete|remove|check)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9 &'\-]{1,40})/i);
             if (hit && hit[1] && !/^(it|that|them)$/i.test(hit[1].trim())) {
@@ -13286,7 +13745,6 @@ function resolveAiContextReference(text) {
     } catch (e) { return text; }
 }
 
-/* The little "?" next to the AI-memory switch, plus its status line. */
 function updateAiContextUi() {
     try {
         const status = document.getElementById("ai-context-status");
@@ -13526,7 +13984,6 @@ function saveAppSettingsFromUi() {
         s.usePersonalForPlan = false;
         s.usePersonalForChat = false;
     }
-    /* Turning the memory off must actually forget the conversation. */
     const wasAllowed = aiContextAllowed();
     if (wasAllowed && !s.allowAiContext) clearAiContext();
     localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(s));
@@ -13623,8 +14080,6 @@ function populateAppSettingsUi() {
             el.addEventListener("input", () => {
                 const n = document.getElementById("vol-" + k + "-num");
                 if (n) n.textContent = el.value + "%";
-                /* Apply the volume change immediately so the mixer is live,
-                   not just on settings save. */
                 try {
                     const s = getAppSettings();
                     if (s && s.volumes) s.volumes[k] = Number(el.value);
@@ -13683,6 +14138,7 @@ function resetSystemPromptToDefault() {
     const prompt = document.getElementById("set-system-prompt");
     if (prompt) prompt.value = DEFAULT_SYSTEM_PROMPT;
     markSettingsDirty();
+    try { showToast("System prompt reset to the default", "info"); } catch (e) {}
 }
 
 function toggleAppSettings(force, skipDirtyCheck) {
@@ -13735,7 +14191,6 @@ function initNpDrag() {
 
     const onDown = (e) => {
         if (e.button !== undefined && e.button !== 0) return;
-        // Never start a drag from a control.
         if (e.target && (e.target.closest("button") || e.target.closest("input") || e.target.closest("select"))) return;
         dragging = true;
         moved = false;
@@ -13744,12 +14199,6 @@ function initNpDrag() {
         const p = pointerPos(e);
         ox = p.x - rect.left;
         oy = p.y - rect.top;
-        // Pin the bar where it is so it can travel anywhere on screen.
-        // The stylesheet uses !important on left/right/bottom, so the inline
-        // values have to be important too or the bar would stretch instead.
-        // The width MUST be pinned as well: once `left` is set and `right` is
-        // `auto`, a fixed element may grow to its max-content width, which
-        // made the bar expand to fit the whole song name while dragging.
         bar.style.setProperty("left", rect.left + "px", "important");
         bar.style.setProperty("top", rect.top + "px", "important");
         bar.style.setProperty("right", "auto", "important");
@@ -13777,8 +14226,6 @@ function initNpDrag() {
         dragging = false;
         bar.classList.remove("dragging");
         if (!moved) {
-            /* A click without movement: undo the pinned width so the bar goes
-               back to its natural size. */
             bar.style.removeProperty("width");
             bar.style.removeProperty("max-width");
             return;
@@ -13800,7 +14247,6 @@ function initNpDrag() {
     window.addEventListener("touchend", onUp);
     window.addEventListener("touchcancel", onUp);
 
-    // Restore the last position the user dragged it to.
     try {
         const saved = JSON.parse(localStorage.getItem("MOMENTO_NP_POS") || "null");
         if (saved && saved.left && saved.top) {
@@ -13808,8 +14254,6 @@ function initNpDrag() {
             bar.style.setProperty("top", saved.top, "important");
             bar.style.setProperty("right", "auto", "important");
             bar.style.setProperty("bottom", "auto", "important");
-            /* Keep the width it had when it was dropped, otherwise the restored
-               bar would stretch to the full song name. */
             if (saved.width) {
                 bar.style.setProperty("width", saved.width, "important");
                 bar.style.setProperty("max-width", saved.width, "important");
@@ -13822,6 +14266,7 @@ try {
     window._appSettings = loadAppSettings();
     applyVolumesToRuntime(window._appSettings);
     try { ensureQuestsState(); } catch (e) {}
+    try { syncFocusLengthFromData(); } catch (e) {}
     try { applyOldManMode(); } catch (e) {}
     if (window.electronAPI && typeof window.electronAPI.applyStartupPrefs === "function") {
         window.electronAPI.applyStartupPrefs({
@@ -13834,9 +14279,6 @@ try {
     setTimeout(initNpDrag, 500);
 } catch (e) {}
 
-/* The tutorial must not start before the app has actually painted — the
-   day tabs, the task list and the main card all have to exist and have a
-   real size, otherwise the first spotlight lands on nothing. */
 function isAppRendered() {
     try {
         if (document.body.classList.contains("auth-visible")) return false;
@@ -13850,8 +14292,6 @@ function isAppRendered() {
     } catch (e) { return false; }
 }
 
-/* Poll until the app is ready, then run the callback. The timeout is a
-   safety net so the tutorial always eventually appears. */
 function whenAppReady(cb, timeoutMs) {
     const deadline = Date.now() + (timeoutMs || 10000);
     const tick = function () {
@@ -13874,7 +14314,6 @@ async function runDeviceOnboarding() {
     const needCl = String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION);
 
     if (needTutorial) {
-        /* Wait for the app to finish rendering, then start the walkthrough. */
         whenAppReady(function () { openTutorial(cfg.tutorialStep || 0); });
         return;
     }
@@ -13884,8 +14323,6 @@ async function runDeviceOnboarding() {
             openChangelog();
             return;
         }
-        // Not signed in yet: don't show the changelog over the sign-in screen,
-        // and DON'T mark it as shown — it should pop up after the user signs in.
     }
     setTimeout(() => { try { maybeShowPersonalization(); } catch (e) {} }, 500);
 }
@@ -14216,9 +14653,7 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    /* Single source of truth: package.json. No version bumping here — the
-       watermark always shows the real app version. */
-    var FALLBACK = "10.1.0";
+    var FALLBACK = "10.2.0";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");
@@ -14952,7 +15387,6 @@ function runDayFlex(opts) {
             start = hit.end + 5;
             end = start + dur;
         }
-        // Try to fit even if past dayEnd by compacting
         if (end > dayEnd) {
             end = dayEnd;
             start = Math.max(nowM, end - dur);
@@ -14962,7 +15396,6 @@ function runDayFlex(opts) {
                 end = Math.min(dayEnd, start + dur);
             }
         }
-        // If still can't fit, try to compress duration (min 10 min)
         let finalDur = dur;
         if (end > dayEnd) {
             finalDur = Math.max(10, dayEnd - Math.max(cursor, nowM));
@@ -15298,16 +15731,12 @@ function buildRecoveryPreview() {
     list.forEach((t) => {
         if (!t || t.isSleep || t.completed || t.skipped) return;
         if (isAnchorBlock(t)) return;
-        // Only the blocks that were actually missed need recovering.
         if (timeToMinutes(t.end) > now) return;
         remaining.push({ task: t.task || "Block", start: t.start, end: t.end, dur: Math.max(10, timeToMinutes(t.end) - timeToMinutes(t.start)) });
     });
     return { day, remaining, now };
 }
 
-// Recovery moves the blocks you missed into free slots from now onwards.
-// It NEVER deletes a block: completed blocks, skipped blocks, fixed classes and
-// blocks still ahead of you are all kept exactly where they are.
 function applyRecoveryPlan() {
     const dayIdx = (typeof getTodayIndex === "function") ? getTodayIndex() : data.currentDay;
     const day = DAYS[dayIdx];
@@ -15321,10 +15750,8 @@ function applyRecoveryPlan() {
 
     list.forEach((t) => {
         if (!t) return;
-        // Completed, skipped, sleep and fixed-class blocks always stay untouched.
         if (t.completed || t.skipped || t.isSleep || isAnchorBlock(t)) { keep.push(t); return; }
         if (timeToMinutes(t.end) <= nowM) { missed.push(Object.assign({}, t)); return; }
-        // Blocks still ahead of you keep their slot.
         keep.push(t);
     });
 
@@ -15333,7 +15760,6 @@ function applyRecoveryPlan() {
         return { ok: false, message: "No missed blocks to recover." };
     }
 
-    // Slots already taken: fixed classes plus everything still ahead of you.
     const occupied = keep
         .map((t) => ({ start: timeToMinutes(t.start), end: timeToMinutes(t.end) }))
         .filter((r) => r.end > r.start && r.end > nowM);
@@ -15361,9 +15787,6 @@ function applyRecoveryPlan() {
             start = hit.end + 5;
             end = start + dur;
         }
-        // Not enough room before the end of the day -> squeeze it a little,
-        // but only if there is at least 10 minutes left. Otherwise keep the
-        // original duration and let it run past the evening.
         const remaining = dayEnd - start;
         if (remaining >= 10 && end > dayEnd) {
             dur = remaining;
@@ -15372,7 +15795,6 @@ function applyRecoveryPlan() {
             const hit = hitAt(start, end);
             if (hit) { start = hit.end + 5; end = Math.min(dayEnd, start + dur); }
         }
-        // Last resort: still place it, never drop it.
         if (end <= start) {
             start = Math.max(cursor, nowM);
             dur = Math.max(10, dur);
@@ -15510,14 +15932,11 @@ function questXpReward(kind, difficulty) {
     return Math.max(40, Math.min(420, Math.round(base * rankBand)));
 }
 
-// Chance that a quest of this type hands out crate keys instead of only XP.
 const QUEST_KEY_CHANCE = {
     daily: { blocks: 0.40, any_block: 0.15, focus: 0.25, todos: 0.20 },
     weekly: { blocks: 0.60, focus: 0.45, todos: 0.35 }
 };
 
-// The four quest families Momento tracks. Their colours come from the active
-// theme (see applySavedTheme) so the quests panel always matches the app.
 const QUEST_TYPES = [
     { id: "blocks", label: "Time blocks", icon: "🗓️", color: "var(--quest-color-blocks, var(--accent-color))" },
     { id: "focus", label: "Focus sessions", icon: "🎯", color: "var(--quest-color-focus, var(--fx-tertiary))" },
@@ -15525,7 +15944,6 @@ const QUEST_TYPES = [
     { id: "any_block", label: "Showing up", icon: "✨", color: "var(--quest-color-any_block, var(--fx-secondary))" }
 ];
 
-// Daily quests give 1 key, weekly quests give 3 keys. Some quests give keys, most give XP only.
 function rollQuestKeyReward(kind, type) {
     const table = QUEST_KEY_CHANCE[kind] || {};
     const chance = typeof table[type] === "number" ? table[type] : 0.2;
@@ -15533,25 +15951,24 @@ function rollQuestKeyReward(kind, type) {
     return kind === "weekly" ? 3 : 1;
 }
 
-// Track how many quests of each type were handed out and how many were claimed.
 function ensureQuestStats() {
     if (!data.questStats || typeof data.questStats !== "object") data.questStats = {};
     QUEST_TYPES.forEach(t => {
         const s = data.questStats[t.id];
-        if (!s || typeof s !== "object") data.questStats[t.id] = { offered: 0, claimed: 0 };
+        if (!s || typeof s !== "object") data.questStats[t.id] = { offered: 0, claimed: 0, missed: 0 };
         else {
             s.offered = Number(s.offered) || 0;
             s.claimed = Number(s.claimed) || 0;
+            s.missed = Number(s.missed) || 0;
         }
     });
     return data.questStats;
 }
 
-// Completion rate per quest family. Never seen a type counts as 0 so it gets pushed.
 function questTypeStats() {
     const stats = ensureQuestStats();
     return QUEST_TYPES.map((t) => {
-        const s = stats[t.id] || { offered: 0, claimed: 0 };
+        const s = stats[t.id] || { offered: 0, claimed: 0, missed: 0 };
         const rate = s.offered > 0 ? s.claimed / s.offered : 0;
         return {
             id: t.id,
@@ -15560,31 +15977,28 @@ function questTypeStats() {
             color: t.color,
             offered: s.offered,
             claimed: s.claimed,
+            missed: s.missed,
             rate: Math.max(0, Math.min(1, rate)),
             seen: s.offered > 0
         };
     });
 }
 
-// The families the user struggles with come first, so the next roll nudges them.
 function weakestQuestTypes() {
     const stats = questTypeStats();
     return stats.slice().sort((a, b) => {
-        if (a.seen !== b.seen) return a.seen ? 1 : -1;   // never seen types first
-        return a.rate - b.rate;                          // then the lowest completion rate
+        if (a.seen !== b.seen) return a.seen ? 1 : -1;
+        return a.rate - b.rate;
     });
 }
 
-// Weighted pick: the weaker a family is, the more likely it shows up.
-// Families are also kept distinct inside one roll, so Momento never hands
-// out three variations of the same quest while neglecting the rest.
 function pickWeightedQuestTypes(pool, count, kind) {
     const ranked = weakestQuestTypes();
     const weightFor = (type) => {
         const info = ranked.find(r => r.id === type);
         if (!info) return 1;
-        if (!info.seen) return 3.2;                     // never tried -> push it
-        return 0.35 + (1 - info.rate) * 2.4;            // low completion rate -> push it
+        if (!info.seen) return 3.2;
+        return 0.35 + (1 - info.rate) * 2.4;
     };
     const pickOne = (candidates) => {
         if (!candidates.length) return null;
@@ -15605,8 +16019,6 @@ function pickWeightedQuestTypes(pool, count, kind) {
     const bag = pool.slice();
     const usedTypes = new Set();
 
-    // Pass 1 - one quest per family, starting with the families the user
-    // completes least often (never-tried families come first).
     ranked.forEach((info) => {
         if (chosen.length >= count) return;
         const picked = pickOne(bag.filter(c => c.type === info.id));
@@ -15616,8 +16028,6 @@ function pickWeightedQuestTypes(pool, count, kind) {
         usedTypes.add(picked.type);
     });
 
-    // Pass 2 - fill any remaining slots, preferring a family we have not
-    // used yet so the daily/weekly set stays varied.
     let guard = 0;
     while (chosen.length < count && bag.length && guard++ < 200) {
         const fresh = bag.filter(c => !usedTypes.has(c.type));
@@ -15638,7 +16048,6 @@ function ensureQuestsState() {
     if (!Array.isArray(data.quests.weekly)) data.quests.weekly = [];
     ensureQuestStats();
     rollQuestsIfNeeded();
-    // Backfill key rewards for quests that were rolled before key rewards existed.
     let changed = false;
     [].concat(data.quests.daily || [], data.quests.weekly || []).forEach((q) => {
         if (!q || q.keyReward !== undefined) return;
@@ -15717,36 +16126,108 @@ function pickWeeklyQuests(lv) {
     }));
 }
 
+const QUEST_ROLL_LS_KEY = "Momento_quest_rolls_v1";
+
+function getQuestRollMarkers() {
+    try {
+        const raw = localStorage.getItem(questRollKey());
+        const j = raw ? JSON.parse(raw) : null;
+        return (j && typeof j === "object") ? j : {};
+    } catch (e) { return {}; }
+}
+
+function questRollKey() {
+    return QUEST_ROLL_LS_KEY + "_" + (currentUser || "guest");
+}
+
+function setQuestRollMarker(kind, key) {
+    try {
+        const m = getQuestRollMarkers();
+        m[kind] = key;
+        localStorage.setItem(questRollKey(), JSON.stringify(m));
+    } catch (e) {}
+}
+
+function effectiveQuestRollMarker(kind, profileKey) {
+    const stored = getQuestRollMarkers()[kind] || "";
+    if (!stored) return profileKey || "";
+    if (!profileKey) return stored;
+    return stored > profileKey ? stored : profileKey;
+}
+
 function rollQuestsIfNeeded() {
+    try { rollQuestsCore(); } finally { try { syncScheduleQuestProgress(); } catch (e) {} }
+}
+
+function syncScheduleQuestProgress() {
+    if (!data.quests) return;
+    const blocks = (data.schedules && data.schedules[DAYS[getTodayIndex()]]) || [];
+    const done = blocks.filter(b => b && b.completed && !b.isSleep).length;
+    const now = Date.now();
+    [].concat(data.quests.daily || [], data.quests.weekly || []).forEach(q => {
+        if (!q || q.claimed || (q.type !== "blocks" && q.type !== "any_block")) return;
+        if (q.expiresAt && q.expiresAt <= now) return;
+        q.progress = Math.min(Number(q.target) || 0, done);
+    });
+}
+
+function rollQuestsCore() {
     if (!data.quests) data.quests = { daily: [], weekly: [], lastDailyRoll: "", lastWeeklyRoll: "" };
     const today = isoDate();
     const week = isoWeekKey();
     const lv = questLevel();
     const now = Date.now();
+
+    const expired = [].concat(data.quests.daily || [], data.quests.weekly || [])
+        .filter(q => q && !q.claimed && Number(q.expiresAt) <= now);
+    if (expired.length) countQuestsMissed(expired);
+
     data.quests.daily = (data.quests.daily || []).filter(q => q && Number(q.expiresAt) > now);
     data.quests.weekly = (data.quests.weekly || []).filter(q => q && Number(q.expiresAt) > now);
-    if (String(data.quests.lastDailyRoll || "") !== today) {
+
+    const lastDaily = effectiveQuestRollMarker("daily", data.quests.lastDailyRoll);
+    if (lastDaily !== today || !(data.quests.daily || []).length) {
+        countQuestsMissed((data.quests.daily || []).filter(q => q && !q.claimed));
         data.quests.daily = pickDailyQuests(lv);
         data.quests.lastDailyRoll = today;
+        setQuestRollMarker("daily", today);
         countQuestsOffered(data.quests.daily);
         try { if (typeof saveData === "function") saveData(); } catch (e) {}
+    } else if (String(data.quests.lastDailyRoll || "") !== lastDaily) {
+        data.quests.lastDailyRoll = lastDaily;
     }
-    if (String(data.quests.lastWeeklyRoll || "") !== week) {
+
+    const lastWeekly = effectiveQuestRollMarker("weekly", data.quests.lastWeeklyRoll);
+    if (lastWeekly !== week || !(data.quests.weekly || []).length) {
+        countQuestsMissed((data.quests.weekly || []).filter(q => q && !q.claimed));
         data.quests.weekly = pickWeeklyQuests(lv);
         data.quests.lastWeeklyRoll = week;
+        setQuestRollMarker("weekly", week);
         countQuestsOffered(data.quests.weekly);
         try { if (typeof saveData === "function") saveData(); } catch (e) {}
+    } else if (String(data.quests.lastWeeklyRoll || "") !== lastWeekly) {
+        data.quests.lastWeeklyRoll = lastWeekly;
     }
 }
 
-// Remember that a quest of this type was handed out.
 function countQuestsOffered(list) {
     try {
         const stats = ensureQuestStats();
         (list || []).forEach((q) => {
             if (!q || !q.type) return;
-            if (!stats[q.type]) stats[q.type] = { offered: 0, claimed: 0 };
+            if (!stats[q.type]) stats[q.type] = { offered: 0, claimed: 0, missed: 0 };
             stats[q.type].offered = (Number(stats[q.type].offered) || 0) + 1;
+        });
+    } catch (e) {}
+}
+
+function countQuestsMissed(list) {
+    try {
+        const stats = ensureQuestStats();
+        (list || []).forEach((q) => {
+            if (!q || !q.type) return;
+            if (!stats[q.type]) stats[q.type] = { offered: 0, claimed: 0, missed: 0 };
+            stats[q.type].missed = (Number(stats[q.type].missed) || 0) + 1;
         });
     } catch (e) {}
 }
@@ -15794,7 +16275,7 @@ function claimQuest(id) {
     try {
         const stats = ensureQuestStats();
         if (q.type) {
-            if (!stats[q.type]) stats[q.type] = { offered: 0, claimed: 0 };
+            if (!stats[q.type]) stats[q.type] = { offered: 0, claimed: 0, missed: 0 };
             stats[q.type].claimed = (Number(stats[q.type].claimed) || 0) + 1;
         }
     } catch (e) {}
@@ -15892,8 +16373,6 @@ function closeQuestsPanel() {
     setAppScreenState("quests-panel", false);
 }
 
-// Headline numbers for the quests panel. These are lifetime numbers (not just
-// today's roll), so the stats stay meaningful as daily quests roll over.
 function renderQuestSummary() {
     const box = document.getElementById("qp-summary");
     if (!box) return;
@@ -15908,7 +16387,6 @@ function renderQuestSummary() {
         '<div class="qp-stat"><b>' + ready + '</b><span>Ready now</span></div>';
 }
 
-// Which kinds of quests the user actually finishes, and what Momento will push next.
 function renderQuestPatterns() {
     const box = document.getElementById("qp-patterns");
     if (!box) return;
@@ -15932,18 +16410,23 @@ function renderQuestPatterns() {
         const pct = Math.round(s.rate * 100);
         const w = s.seen ? pct : 0;
         const hint = s.seen
-            ? s.label + ': ' + s.claimed + ' of ' + s.offered + ' quests claimed (' + pct + '%)'
+            ? s.label + ': ' + s.claimed + ' of ' + s.offered + ' quests claimed (' + pct + '%)' +
+              (s.missed ? ' · ' + s.missed + ' ran out unclaimed' : '')
             : s.label + ': not tried yet';
+        const detail = s.seen
+            ? '<span class="qp-pattern-pct">' + pct + '%</span>' +
+              '<span class="qp-pattern-detail">' + s.claimed + '✓ / ' + s.offered + '✗' + (s.missed ? ' · ' + s.missed + ' missed' : '') + '</span>'
+            : '<span class="qp-pattern-pct">new</span>';
         return '<div class="qp-pattern-row" title="' + hint + '">' +
             '<span class="qp-pattern-icon">' + s.icon + '</span>' +
             '<span class="qp-pattern-name">' + s.label + '</span>' +
             '<span class="qp-pattern-track"><i style="width:' + w + '%;background:' + s.color + '"></i></span>' +
-            '<span class="qp-pattern-pct">' + (s.seen ? pct + '%' : 'new') + '</span>' +
+            detail +
         '</div>';
     }).join("");
 
     box.innerHTML =
-        '<div class="qp-patterns-head"><span>📊 Your quest patterns</span><span class="qp-chip-soft">adapts to you</span></div>' +
+        '<div class="qp-patterns-head"><span>📊 Your quest patterns</span><span class="fx-chip-soft">all-time</span></div>' +
         '<div class="qp-pattern-rows">' + rows + '</div>' +
         '<p class="qp-pattern-note">' + note + '</p>';
 }
@@ -16048,13 +16531,8 @@ function currentBackupAccountId() {
     return "local";
 }
 
-// ---------------------------------------------------------------------------
-// Automatic backups
-// ---------------------------------------------------------------------------
 const AUTO_BACKUP_LAST_KEY = "MOMENTO_AUTO_BACKUP_LAST";
 
-// A "month" is treated as 30 days for scheduling purposes; exact calendar
-// months are not needed and would make the setting impossible to predict.
 function autoBackupUnitToDays(value, unit) {
     const n = Math.max(1, Number(value) || 1);
     if (unit === "weeks") return n * 7;
@@ -16133,8 +16611,6 @@ function renderAutoBackupStatus() {
         + words.keep + " · " + lastText + ".";
 }
 
-// Delete every backup file in this account's folder that is older than the
-// retention window. Works off the file's createdAt stamp from the main process.
 async function pruneOldBackups(cfg) {
     const api = window.electronAPI;
     if (!(api && typeof api.listBackups === "function" && typeof api.deleteBackup === "function")) {
@@ -16147,8 +16623,8 @@ async function pruneOldBackups(cfg) {
     let removed = 0;
     for (const item of r.items) {
         const t = item && item.createdAt ? Date.parse(item.createdAt) : 0;
-        if (!t || !isFinite(t)) continue;        // unknown age: leave it alone
-        if (t >= cutoff) continue;               // still inside the window
+        if (!t || !isFinite(t)) continue;
+        if (t >= cutoff) continue;
         try {
             const d = await api.deleteBackup({ account, file: item.file });
             if (d && d.ok) removed++;
@@ -16159,7 +16635,6 @@ async function pruneOldBackups(cfg) {
 
 let _autoBackupRunning = false;
 
-// force = true is used by the "Run a backup now" button.
 async function runAutoBackupNow(force) {
     const cfg = readAutoBackupSettings();
     if (!cfg.enabled && !force) return { skipped: true };
@@ -16195,8 +16670,6 @@ async function runAutoBackupNow(force) {
             }
             return { ok: true, path: r.path, pruned };
         }
-        // Browser fallback: we cannot write into the backup folder, so only
-        // stamp the time and tell the user once (never spam downloads).
         if (force && typeof showToast === "function") {
             showToast("Automatic backups need the desktop app", "warn");
         }
@@ -16206,14 +16679,13 @@ async function runAutoBackupNow(force) {
     }
 }
 
-// Called on startup and whenever settings are saved.
 function scheduleAutoBackupTicker() {
     try {
         if (window._autoBackupTimer) clearInterval(window._autoBackupTimer);
     } catch (e) {}
     window._autoBackupTimer = setInterval(() => {
         try { runAutoBackupNow(false); } catch (e) {}
-    }, 60 * 60 * 1000);   // hourly check, cheap; the interval gate does the work
+    }, 60 * 60 * 1000);
     try { runAutoBackupNow(false); } catch (e) {}
 }
 
@@ -16308,15 +16780,65 @@ async function restoreDataFromBackup(file) {
     }
 }
 
+function downloadBackupFile() {
+    const account = currentBackupAccountId();
+    const payload = {
+        momentoBackup: 1,
+        account: account,
+        createdAt: new Date().toISOString(),
+        data: data
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "momento-" + sanitizeAccountCheck(account) + "-" + new Date().toISOString().slice(0, 10) + ".json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (typeof showToast === "function") showToast("Backup file downloaded", "success");
+}
+
+function restoreFromBackupFile(input) {
+    const file = input && input.files && input.files[0];
+    if (input) input.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onerror = () => { if (typeof showToast === "function") showToast("Could not read that file", "warn"); };
+    reader.onload = async () => {
+        let parsed;
+        try { parsed = JSON.parse(String(reader.result)); }
+        catch (e) { if (typeof showToast === "function") showToast("That file is not a Momento backup", "warn"); return; }
+        const payload = (parsed && parsed.momentoBackup) ? parsed.data : parsed;
+        if (!payload || typeof payload !== "object" || !isMeaningfulAppData(payload)) {
+            if (typeof showToast === "function") showToast("That backup file has no Momento data in it", "warn");
+            return;
+        }
+        if (!confirm("Restore this backup file? Current data on this device will be replaced.")) return;
+        try {
+            applyAppDataObject(Object.assign({}, payload, { savedAt: Date.now() }));
+            syncBuiltInPresets();
+            ensureDays();
+            await saveData();
+            try { flushRemoteSaveNow(); } catch (e) {}
+            try { renderTasks(); } catch (e) {}
+            try { updateXPDisplay(); } catch (e) {}
+            try { applySavedTheme(); } catch (e) {}
+            try { renderTodos(); } catch (e) {}
+            if (typeof showToast === "function") showToast("Backup restored", "success");
+        } catch (e) {
+            console.error("[restore] failed", e);
+            if (typeof showToast === "function") showToast("Restore failed, reload Momento", "warn");
+        }
+    };
+    reader.readAsText(file);
+}
+
 function sanitizeAccountCheck(a) {
     return String(a || "local").toLowerCase().replace(/[^a-z0-9._-]+/g, "_").slice(0, 64) || "local";
 }
 
-/* ==========================================================================
-   GOOGLE MATERIAL SYMBOLS - replace every emoji with a real icon
-   The icon font is only applied once it has actually loaded, so the app
-   still looks right when the machine is offline.
-   ========================================================================== */
 const EMOJI_ICON_MAP = {
     "🔒": "lock",
     "✓": "check",
@@ -16396,7 +16918,6 @@ const EMOJI_ICON_MAP = {
     "🧹": "cleaning_services",
     "💬": "chat",
     "🤔": "psychology",
-    /* --- the last stragglers: media controls, arrows, crate tiers --- */
     "▶": "play_arrow",
     "⏸": "pause",
     "⏭": "skip_next",
@@ -16431,10 +16952,6 @@ function materialIconsAvailable() {
     }
 }
 
-/* A web font is only downloaded once something actually USES it - and nothing
-   uses the icon font until the emoji have been converted. Without asking for
-   the font explicitly the app waited forever for a font it never requested,
-   so it stayed on plain emoji. */
 function loadMaterialFont() {
     try {
         if (!document.fonts || !document.fonts.load) return Promise.resolve(false);
@@ -16495,17 +17012,12 @@ function applyMaterialIcons(root) {
 
 function startMaterialIcons() {
     const boot = function () {
-        /* Ask the browser for the icon font first - it is lazy and would
-           otherwise never be downloaded, because nothing uses it until the
-           emoji are converted. */
         loadMaterialFont().then(function (loaded) {
             _materialIconsReady = loaded || materialIconsAvailable();
             if (!_materialIconsReady) {
-                // Not loaded yet (offline / slow font) - keep the emoji exactly
-                // as they are and keep checking: the font may land seconds later.
                 let tries = 0;
                 const retry = function () {
-                    if (++tries > 20) return;           // give up after ~20s
+                    if (++tries > 20) return;
                     loadMaterialFont().then(function (ok) {
                         _materialIconsReady = ok || materialIconsAvailable();
                         if (_materialIconsReady) {
@@ -16547,13 +17059,6 @@ function observeMaterialIcons() {
     } catch (e) {}
 }
 
-/* ---------------------------------------------------------------------------
-   EMOJI RESCUE
-   Gradient headings clip a gradient into the glyphs by setting
-   `color: transparent`. Any raw emoji that survives in such a heading (the
-   Material Symbols font is not always available) would disappear with it.
-   Those emoji are wrapped so they keep a real fill colour and a soft glow.
-   --------------------------------------------------------------------------- */
 const FX_EMOJI_RE = /(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|[\u{1F3FB}-\u{1F3FF}])*)/gu;
 const FX_EMOJI_HAS_RE = /\p{Extended_Pictographic}/u;
 
@@ -16604,12 +17109,26 @@ function rescueEmojiGlyphs(root) {
 
 let _emojiObserver = null;
 let _emojiRescueScheduled = false;
-function scheduleEmojiRescue() {
-    if (_emojiRescueScheduled) return;
+let _emojiPending = new Set();
+function scheduleEmojiRescue(mutations) {
+    (mutations || []).forEach(function (m) {
+        if (m.type === "childList") {
+            m.addedNodes.forEach(function (n) {
+                if (n.nodeType === 1) _emojiPending.add(n);
+                else if (n.nodeType === 3 && n.parentElement) _emojiPending.add(n.parentElement);
+            });
+        } else if (m.target) {
+            const el = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+            if (el) _emojiPending.add(el);
+        }
+    });
+    if (_emojiRescueScheduled || !_emojiPending.size) return;
     _emojiRescueScheduled = true;
     setTimeout(function () {
         _emojiRescueScheduled = false;
-        rescueEmojiGlyphs(document.body);
+        const list = Array.from(_emojiPending);
+        _emojiPending.clear();
+        list.forEach(function (el) { if (el.isConnected) rescueEmojiGlyphs(el); });
     }, 60);
 }
 function observeEmojiGlyphs() {
@@ -16620,19 +17139,10 @@ function observeEmojiGlyphs() {
     } catch (e) {}
 }
 
-/* ---------------------------------------------------------------------------
-   CUSTOM DROPDOWNS
-   The native <select> popup is drawn by the operating system and cannot be
-   styled at all, so every select is upgraded: the real <select> stays in the
-   DOM (hidden but functional) and a custom trigger + popup list takes over.
-   The select's value, options and 'change' events behave exactly as before,
-   so every existing handler keeps working untouched.
-   --------------------------------------------------------------------------- */
 
 let _fxSelectOpen = null;
 
 function fxEscapeHtml(s) {
-    /* Built by concatenation so the entity strings stay readable in source. */
     const ENT = {
         "&": "&" + "amp;",
         "<": "&" + "lt;",
@@ -16662,15 +17172,13 @@ function enhanceSelect(sel) {
     trigger.innerHTML = `<span class="fx-select-value"></span><span class="fx-select-caret"></span>`;
     wrap.appendChild(trigger);
 
-    /* The menu lives on <body> and is positioned fixed, so panels that clip
-       their content can never cut the popup off. */
     const menu = document.createElement("div");
     menu.className = "fx-select-menu";
     menu.setAttribute("role", "listbox");
     document.body.appendChild(menu);
 
     const state = { sel, wrap, trigger, menu, open: false };
-    wrap._fxState = state;        /* handy hook for tests and debugging */
+    wrap._fxState = state;
 
     const currentLabel = () => {
         const opt = sel.options[sel.selectedIndex];
@@ -16691,12 +17199,8 @@ function enhanceSelect(sel) {
             menu.dataset.fxSig = "";
             return;
         }
-        /* Only rebuild the list when the options really changed. Rebuilding it
-           while a click is being handled detaches the clicked button, and the
-           outside-click handlers then no longer see it as "inside the menu". */
         const sig = opts.map(o => `${o.value}|${o.textContent}|${o.selected ? 1 : 0}|${o.disabled ? 1 : 0}`).join("~");
         if (menu.dataset.fxSig === sig) {
-            /* Same options: only move the selection marker. */
             const buttons = menu.querySelectorAll(".fx-select-option");
             buttons.forEach((b, i) => {
                 const o = opts[i];
@@ -16728,8 +17232,6 @@ function enhanceSelect(sel) {
         const mw = menu.offsetWidth || r.width;
         const mh = menu.offsetHeight || 220;
 
-        /* Keep the popup inside the window even when the trigger sits near
-           an edge (or below the fold inside the sidebar). */
         let left = r.left;
         if (left + mw > vw - margin) left = vw - margin - mw;
         if (left < margin) left = margin;
@@ -16756,9 +17258,6 @@ function enhanceSelect(sel) {
         trigger.setAttribute("aria-expanded", "false");
         wrap.classList.remove("is-open");
         if (_fxSelectOpen === state) _fxSelectOpen = null;
-        /* The pin is NOT released here: the sidebar must stay open after an
-           option was picked. It is released when the pointer leaves the
-           sidebar and its menus (see updateSidebarPin). */
         if (state.inSidebar) {
             try { _sidebarMenuRect = menu.getBoundingClientRect(); } catch (e) {}
         }
@@ -16770,23 +17269,18 @@ function enhanceSelect(sel) {
         if (_fxSelectOpen && _fxSelectOpen !== state) _fxSelectOpen.hide();
         state.open = true;
         _fxSelectOpen = state;
-        /* The popup lives on <body>, so moving the mouse into it would take
-           the pointer out of the Tools sidebar and make it slide away. Keep
-           the sidebar pinned open while its own menu is showing. */
         if (sel.closest(".preset-sidebar")) {
             state.inSidebar = true;
             menu.dataset.fxOwner = "sidebar";
             document.body.classList.add("fx-select-in-sidebar");
         }
         sync();
-        /* Only one popup may be visible at a time. */
         document.querySelectorAll(".fx-select-menu.is-visible").forEach(m => {
             if (m !== menu) m.classList.remove("is-visible", "is-open");
         });
         menu.classList.add("is-visible");
         trigger.setAttribute("aria-expanded", "true");
         wrap.classList.add("is-open");
-        /* measure after it is visible so the height is known */
         requestAnimationFrame(() => {
             place();
             menu.classList.add("is-open");
@@ -16800,8 +17294,6 @@ function enhanceSelect(sel) {
                 try { sel2.scrollIntoView({ block: "nearest" }); } catch (e) {}
             }
         });
-        /* The sidebar may still be sliding in, so the trigger can move after
-           the menu was placed. Re-place it once the movement has settled. */
         setTimeout(() => {
             if (!state.open) return;
             place();
@@ -16833,8 +17325,6 @@ function enhanceSelect(sel) {
     menu.addEventListener("click", (e) => {
         const opt = e.target.closest(".fx-select-option");
         if (!opt || opt.classList.contains("is-disabled")) return;
-        /* The popup belongs to its panel: a click here must not be treated as
-           a click outside (that would slide the Tools sidebar away). */
         e.stopPropagation();
         const value = opt.getAttribute("data-value");
         const index = parseInt(opt.getAttribute("data-index"), 10);
@@ -16888,8 +17378,6 @@ function enhanceAllSelects(root) {
     } catch (e) {}
 }
 
-/* Close any open custom dropdown when clicking elsewhere, scrolling or
-   resizing. */
 try {
     document.addEventListener("click", (e) => {
         if (!_fxSelectOpen) return;
@@ -16915,17 +17403,6 @@ try {
     });
 } catch (e) {}
 
-/* ---------------------------------------------------------------------------
-   SIDEBAR PIN
-   The Tools sidebar slides in on hover. Its dropdown popup lives on <body>,
-   so moving the mouse into the popup looked like leaving the sidebar and the
-   panel slid away - and after picking an option it closed as well, which
-   looked like something had been applied when it had not.
-
-   The sidebar is now pinned while the pointer is over the sidebar OR over one
-   of its own menus (including the area of a menu that was just used), and it
-   is released when the pointer leaves both.
-   --------------------------------------------------------------------------- */
 let _lastPointer = null;
 let _sidebarMenuRect = null;
 let _sidebarPinTimer = 0;
@@ -16937,7 +17414,6 @@ function _pointerIn(r) {
            _lastPointer.y >= r.top && _lastPointer.y <= r.bottom;
 }
 
-/* Is the cursor over the sidebar or over one of its dropdown menus? */
 function _pointerOverSidebar() {
     const sidebar = document.getElementById("preset-sidebar");
     if (!sidebar) return false;

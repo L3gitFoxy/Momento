@@ -84,6 +84,8 @@ const DEFAULT_DEVICE_CONFIG = {
   showedCL6_2: false,
   showedCL10_0: false,
   showedCL10_1: false,
+  showedCL10_1_1: false,
+  showedCL10_2_0: false,
   changelogVersionShown: null
 };
 
@@ -178,8 +180,6 @@ function saveProfiles(db) {
   fs.writeFileSync(PROFILE_FILE, JSON.stringify(db, null, 2), "utf8");
 }
 
-/* Does this app-data payload hold anything the user would miss if it were
-   replaced by an empty one? Mirrors the client-side isMeaningfulAppData(). */
 function hasUserData(d) {
   if (!d || typeof d !== "object") return false;
   const countBlocks = (schedules) => {
@@ -745,9 +745,6 @@ function createHandler() {
         const body = await readBody(req);
         const incoming = body.data || null;
 
-        /* Guard: a payload with no user data must never replace a payload
-           that has some. This is the server-side half of the "my data
-           randomly reset" fix. */
         if (hasUserData(user.data) && !hasUserData(incoming)) {
           console.warn("[Momento] ignored empty data upload for", username, "- kept existing data");
           return sendJson(res, 200, { ok: true, ignored: "empty-payload" });
@@ -871,8 +868,6 @@ function createHandler() {
         };
         const contentType = mimeTypes[ext] || "application/octet-stream";
 
-        // Never cache during local development, otherwise the browser keeps
-        // serving an old script.js / style.css after an update.
         res.writeHead(200, {
           "Content-Type": contentType,
           "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
@@ -893,6 +888,7 @@ function startMusicServer(port = DEFAULT_PORT, host = process.env.HOST || "0.0.0
   return new Promise((resolve, reject) => {
     const server = http.createServer(createHandler());
     server.once("error", reject);
+loadProfiles();
     server.listen(port, host, () => {
       const addr = server.address();
       const p = typeof addr === "object" && addr ? addr.port : port;

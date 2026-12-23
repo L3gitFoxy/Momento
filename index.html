@@ -3,20 +3,15 @@
 
 <head>
 
-<!-- Loaded without blocking the parser: the app boots (and works offline)
-     even when the CDN is slow or unreachable. initSupabase() retries until
-     the library shows up, so cloud auth still attaches when it arrives. -->
+
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" async></script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Momento</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🗓️%3C/text%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <!-- Material Symbols (Google icons) are SELF-HOSTED and subsetted to the
-         icons this app actually uses: assets/material-symbols-rounded.woff2
-         (133 KB) is declared in style.css. No CDN dependency, so the icons
-         work offline and never fall back to raw emoji. -->
-    <link rel="stylesheet" href="./style.css?v=10.1.0">
+    
+    <link rel="stylesheet" href="./style.css?v=10.2.0">
 </head>
 
 <body>
@@ -110,6 +105,7 @@
 
         
         <div id="task-container"></div>
+        <div id="gap-suggestions"></div>
         <button onclick="addTaskRow()" class="add-block-btn">+ Add Time Block</button>
 
         
@@ -418,7 +414,7 @@
         </div>
 
         <div class="fx-focus-layout">
-            <!-- ============ HERO TIMER ============ -->
+            
             <section class="fx-card fx-hero-card" data-widget="music-focus">
                 <div class="fx-hero-glow" aria-hidden="true"></div>
                 <div class="fx-hero-head">
@@ -469,7 +465,7 @@
                 </div>
             </section>
 
-            <!-- ============ STATS + CHART ============ -->
+            
             <div class="fx-side-column">
                 <section class="fx-card fx-stats-card">
                     <div class="fx-card-head">
@@ -497,7 +493,9 @@
                 <section class="fx-card" data-widget="music-search">
                     <div class="fx-card-head">
                         <h3 class="fx-card-title">🔍 Search music <span class="beta-tag">BETA</span></h3>
+                        <button type="button" class="music-collapse-btn" aria-expanded="true" title="Collapse / expand" onclick="toggleMusicCard(this)">▾</button>
                     </div>
+                    <div class="music-card-body">
                     <div class="beta-tooltip" id="music-beta-tip" hidden>
                         This feature may not work properly on the desktop app due to current YouTube guidelines.
                         Please visit <a href="https://momento-silk.vercel.app" target="_blank" rel="noopener">https://momento-silk.vercel.app</a>
@@ -509,20 +507,25 @@
                     </div>
                     <div id="music-search-status" class="music-track-label"></div>
                     <ul id="music-search-results" class="music-search-results"></ul>
+                    </div>
                 </section>
 
                 <section class="fx-card" data-widget="music-library">
                     <div class="fx-card-head">
                         <h3 class="fx-card-title">📁 Your library</h3>
                         <span class="fx-chip fx-chip-soft">On device</span>
+                        <button type="button" class="music-collapse-btn" aria-expanded="true" title="Collapse / expand" onclick="toggleMusicCard(this)">▾</button>
                     </div>
+                    <div class="music-card-body">
                     <div class="music-local-row">
                         <input type="file" id="local-audio-input" accept="audio/*" multiple hidden onchange="loadLocalTracks(event)">
                         <button type="button" class="btn-info" onclick="document.getElementById('local-audio-input').click()">+ Add files</button>
+                        <button type="button" id="local-repeat-btn" class="btn-info" onclick="toggleLocalRepeat()" title="Loop the library: when the last track ends, start again from the first" aria-pressed="false">🔁 Repeat: off</button>
                     </div>
                     <ul id="local-track-list" class="music-track-list">
                         <li class="music-track-label">No tracks yet, add some files</li>
                     </ul>
+                    </div>
                 </section>
             </div>
         </div>
@@ -588,8 +591,8 @@
         <div class="crate-spin-backdrop"></div>
         <div class="crate-spin-panel">
             <div class="crate-spin-title" id="crate-spin-title">Opening crate…</div>
-            <div class="crate-reel-wrap crate-reel-wrap--overlay">
-                <div class="crate-reel-window crate-reel-window--big">
+            <div class="crate-reel-wrap crate-reel-wrap__overlay">
+                <div class="crate-reel-window crate-reel-window__big">
                     <div class="crate-reel-pointer"></div>
                     <div class="crate-reel" id="crate-reel"></div>
                 </div>
@@ -832,8 +835,8 @@
 
     <div id="momento-version-watermark" class="momento-version-watermark" aria-hidden="true">v…</div>
 
-    <script src="./src/script.js?v=10.1.0"></script>
-    <script src="./src/ai-chatbot.js?v=10.1.0"></script>
+    <script src="./src/script.js?v=10.2.0"></script>
+    <script src="./src/ai-chatbot.js?v=10.2.0"></script>
 
     <div id="tutorial-overlay" class="tutorial-overlay hidden" aria-hidden="true">
         <div class="tutorial-backdrop" id="tutorial-backdrop"></div>
@@ -871,7 +874,7 @@
 
 
     <div id="personalize-overlay" class="onboard-overlay hidden" aria-hidden="true">
-        <div class="onboard-panel onboard-panel--personalize">
+        <div class="onboard-panel onboard-panel__personalize">
             <div class="onboard-kicker">Personalise Momento</div>
             <h2 id="personalize-title">Help us personalise your experience</h2>
             <p id="personalize-body" class="onboard-body">It only takes a minute. Your answers stay on your account and help build smarter weeks.</p>
@@ -1000,6 +1003,7 @@
             <div id="sys-prompt-editor" class="sys-prompt-editor hidden">
                 <textarea id="set-system-prompt" class="app-settings-input sys-prompt-textarea" data-settings-field rows="8" placeholder="Custom system prompt for personal AI…"></textarea>
                 <button type="button" class="app-settings-hint-btn" onclick="resetSystemPromptToDefault()">Reset to default</button>
+                <p class="app-settings-hint">This box holds only the personality and app context. Momento always adds the full command list and the action rules on top, so the AI always knows what it can do inside the app.</p>
             </div>
 
             <hr class="app-settings-hr" />
@@ -1094,6 +1098,10 @@
             <button type="button" class="app-settings-update-btn" style="width:100%;margin:6px 0 10px" onclick="createDataRestorePoint()">Create a data restore point</button>
             <div id="backup-list" class="backup-list"></div>
             <button type="button" class="app-settings-hint-btn" onclick="refreshBackupList()">Refresh backup list</button>
+            <p class="app-settings-hint">Works in the browser too: download your data as a file, or restore one from a file.</p>
+            <button type="button" class="app-settings-hint-btn" onclick="downloadBackupFile()">⬇ Download backup file</button>
+            <button type="button" class="app-settings-hint-btn" onclick="document.getElementById('backup-file-input').click()">⬆ Restore from backup file</button>
+            <input type="file" id="backup-file-input" accept="application/json,.json" hidden onchange="restoreFromBackupFile(this)">
 
             <hr class="app-settings-hr" />
             <div class="app-settings-row">

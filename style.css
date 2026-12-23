@@ -1,5 +1,4 @@
 
-
 :root {
     --accent-color: #6c5ce7;
     --accent-on: #ffffff;
@@ -656,12 +655,6 @@ button:hover {
     transform: translateX(0);
 }
 
-/* During the walkthrough the sidebar obeys the toggle button only. Hover
-   would keep it stuck open and the close check could never pass.
-   NOTE: `fx-select-in-sidebar` sits ON the body, so it must be a compound
-   selector (body.tutorial-lock.fx-select-in-sidebar) — a descendant
-   selector would never match and the base !important rule would win,
-   sliding the toggle away from under the cursor mid-click. */
 body.tutorial-lock .preset-sidebar:hover {
     transform: translateX(100%);
 }
@@ -675,8 +668,6 @@ body.tutorial-lock.fx-select-in-sidebar .preset-sidebar.open {
     transform: translateX(0) !important;
 }
 
-/* While one of the sidebar's own dropdown menus is open the pointer is over
-   the popup (which lives on <body>), so the sidebar must stay pinned open. */
 body.fx-select-in-sidebar .preset-sidebar {
     transform: translateX(0) !important;
 }
@@ -972,9 +963,7 @@ body.fx-select-in-sidebar .preset-sidebar {
     display: flex;
     justify-content: center;
     align-items: center;
-    /* Must sit ABOVE the app screens (backdrop 20000, screens 20010, crate
-       spin 20030, AI fullscreen 20050). At 20000 the event editor opened
-       BEHIND the full-screen calendar and looked like it did nothing. */
+    
     z-index: 20150 !important;
 }
 
@@ -2442,8 +2431,7 @@ body.auth-visible #ai-chat-widget {
     border: 1px solid #00cec9;
 }
 .tl-vlabel {
-    /* Time and name on ONE line: "14:30 - 15:30  Lunch". Stacked labels used
-       to be cut off on short blocks. */
+    
     display: flex;
     flex-direction: row;
     align-items: center;
@@ -2788,7 +2776,6 @@ body.auth-visible #ai-chat-widget {
 .sync-toast.toast-warn { border-color: #e17055; }
 .sync-toast.toast-info { border-color: var(--accent-color); }
 
-/* Preset Choice Modal - same structure as the recovery modal so buttons are clickable */
 .preset-choice-modal {
     max-width: 560px;
 }
@@ -2863,7 +2850,6 @@ body.auth-visible #ai-chat-widget {
     box-shadow: 0 6px 18px rgba(116,185,255,0.28);
 }
 
-/* Quest key badge */
 .quest-key-badge {
     display: inline-flex;
     align-items: center;
@@ -4256,27 +4242,127 @@ body.auth-locked .modal-overlay {
 }
 .missed-event-popup {
     position: fixed; inset: 0;
-    background: rgba(0,0,0,0.65);
+    background: rgba(8, 6, 16, 0.72);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
     display: flex; align-items: center; justify-content: center;
+    padding: 20px;
     z-index: 2147483000;
+    animation: missedEventFade 0.22s ease;
 }
-.missed-event-popup .xp-popup-content { max-width: 420px; text-align: center; }
+@keyframes missedEventFade {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+}
+.missed-event-card {
+    width: min(440px, 100%);
+    border-radius: 22px;
+    padding: 24px 24px 16px;
+    background:
+        radial-gradient(120% 80% at 0% 0%,
+            color-mix(in srgb, var(--fx-primary, #6c5ce7) 26%, transparent), transparent 62%),
+        linear-gradient(165deg, var(--card-bg, #181528),
+            color-mix(in srgb, var(--card-bg, #181528) 84%, #000));
+    border: 1px solid color-mix(in srgb, var(--accent-color, #6c5ce7) 42%, var(--border-color, rgba(255,255,255,0.12)));
+    box-shadow: 0 28px 70px rgba(0,0,0,0.6),
+                0 0 46px color-mix(in srgb, var(--accent-color, #6c5ce7) 22%, transparent);
+    color: var(--text-color, #e2def8);
+    animation: missedEventPop 0.28s cubic-bezier(0.2, 1.1, 0.35, 1);
+}
+@keyframes missedEventPop {
+    from { transform: translateY(14px) scale(0.96); opacity: 0; }
+    to   { transform: none; opacity: 1; }
+}
+.missed-event-top {
+    display: flex; align-items: center; gap: 14px;
+}
+.missed-event-icon {
+    width: 46px; height: 46px; flex: 0 0 46px;
+    display: grid; place-items: center;
+    font-size: 1.5rem;
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--accent-color, #6c5ce7) 22%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent-color, #6c5ce7) 40%, transparent);
+}
+.missed-event-toptext { min-width: 0; }
+.missed-event-heading {
+    margin: 0;
+    font-size: 1.12rem;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    color: var(--text-color, #e2def8);
+}
+.missed-event-sub {
+    margin: 3px 0 0;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--muted-color, #9a96b0);
+}
+.missed-event-name {
+    margin: 18px 0 10px;
+    font-size: 1.22rem;
+    font-weight: 800;
+    line-height: 1.25;
+    color: var(--text-color, #e2def8);
+    word-break: break-word;
+}
+.missed-event-meta {
+    display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px;
+}
+.missed-event-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 11px; border-radius: 999px;
+    font-size: 0.76rem; font-weight: 700;
+    color: var(--muted-color, #9a96b0);
+    background: var(--fx-glass, rgba(255,255,255,0.06));
+    border: 1px solid var(--fx-line, rgba(255,255,255,0.1));
+}
+.missed-event-line {
+    margin: 0 0 18px;
+    font-size: 0.92rem; line-height: 1.55;
+    color: var(--muted-color, #9a96b0);
+}
 .missed-event-actions {
-    display: flex; flex-direction: column; gap: 8px; margin-top: 14px;
+    display: grid; grid-template-columns: 1fr 1fr; gap: 9px;
 }
-.missed-event-actions button {
-    font-family: inherit; font-weight: 700; cursor: pointer;
-    border-radius: 10px; padding: 10px 14px; border: none;
+.missed-event-btn {
+    font: inherit; font-weight: 800; font-size: 0.86rem;
+    padding: 12px 14px; border-radius: 13px; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--accent-color, #6c5ce7) 40%, transparent);
+    background: color-mix(in srgb, var(--accent-color, #6c5ce7) 18%, transparent);
+    color: var(--text-color, #e2def8);
+    transition: transform 0.14s, background 0.16s, border-color 0.16s;
 }
-.missed-event-actions .btn-yes {
-    background: #00b894; color: #fff;
+.missed-event-btn:hover {
+    transform: translateY(-1px);
+    background: color-mix(in srgb, var(--accent-color, #6c5ce7) 30%, transparent);
 }
-.missed-event-actions .btn-resched {
-    background: var(--accent-color, #6c5ce7); color: #fff;
+.missed-event-btn.is-primary {
+    grid-column: 1 / -1;
+    background: linear-gradient(135deg, var(--fx-primary, #6c5ce7), var(--fx-secondary, #a55eea));
+    border-color: transparent;
+    color: #fff;
+    box-shadow: 0 10px 26px color-mix(in srgb, var(--fx-primary, #6c5ce7) 38%, transparent);
 }
-.missed-event-actions .btn-del {
-    background: transparent; color: var(--muted-color);
-    border: 1px solid var(--border-color) !important;
+.missed-event-btn.is-ghost {
+    grid-column: 1 / -1;
+    background: transparent;
+    border-color: var(--border-color, rgba(255,255,255,0.12));
+    color: var(--muted-color, #9a96b0);
+    font-weight: 700;
+}
+.missed-event-skip {
+    display: block; width: 100%; margin-top: 10px;
+    background: none; border: 0; cursor: pointer;
+    font: inherit; font-size: 0.78rem; font-weight: 700;
+    color: var(--muted-color, #9a96b0); opacity: 0.8;
+    padding: 8px; border-radius: 10px;
+}
+.missed-event-skip:hover { opacity: 1; background: rgba(255,255,255,0.05); }
+@media (max-width: 420px) {
+    .missed-event-actions { grid-template-columns: 1fr; }
+    .missed-event-btn.is-primary,
+    .missed-event-btn.is-ghost { grid-column: auto; }
 }
 .preset-delete-row {
     display: flex;
@@ -4476,9 +4562,7 @@ body.auth-locked .modal-overlay {
     position: absolute;
     top: 8px;
     bottom: 8px;
-    /* The bar must span EXACTLY its start/end hour: with the default
-       content-box sizing the padding was added on top of the % width, and
-       the old 48px min-width made every short event twice as long. */
+    
     box-sizing: border-box !important;
     min-width: 0 !important;
     padding: 0 4px !important;
@@ -4695,8 +4779,7 @@ body.widget-drag-mode #widget-drag-fab * {
 }
 .todo-btn-bang {
     position: absolute;
-    /* Kept in the top-right corner, but nudged south-west (down + left) so it
-       is never clipped by the button edge or hidden under a neighbour. */
+    
     top: 3px;
     right: 5px;
     width: 18px;
@@ -4975,8 +5058,7 @@ body.cos-glow .task-row.active-now {
     height: 96px;
 }
 .crate-reel-pointer {
-    /* An arrow at the TOP of the reel instead of the old vertical line, so
-       you can see exactly which item you are winning. */
+    
     position: absolute;
     top: 0;
     left: 50%;
@@ -5467,17 +5549,17 @@ body.cos-glow .task-item.active-now {
     font-size: 0.85rem;
     opacity: 0.65;
 }
-.crate-reel-wrap--overlay { margin: 0; }
-.crate-reel-window--big {
+.crate-reel-wrap__overlay { margin: 0; }
+.crate-reel-window__big {
     height: 148px;
     border-radius: 16px;
     border-width: 3px;
     padding-top: 16px;
 }
-.crate-reel-window--big .crate-reel {
+.crate-reel-window__big .crate-reel {
     gap: 12px;
 }
-.crate-reel-window--big .crate-tile {
+.crate-reel-window__big .crate-tile {
     width: 156px;
     min-width: 156px;
     height: calc(100% - 8px);
@@ -5496,7 +5578,7 @@ body.cos-glow .task-item.active-now {
     pointer-events: none;
     z-index: 2;
 }
-.crate-tile-deco--legendary .deco-gem {
+.crate-tile-deco__legendary .deco-gem {
     width: 8px;
     height: 8px;
     background: linear-gradient(135deg, #fdba74, #ea580c);
@@ -5504,23 +5586,23 @@ body.cos-glow .task-item.active-now {
     box-shadow: 0 0 8px rgba(234,88,12,0.85), 0 0 2px #fff3;
     border-radius: 1px;
 }
-.crate-tile-deco--legendary .deco-gem:nth-child(2) {
+.crate-tile-deco__legendary .deco-gem:nth-child(2) {
     width: 10px;
     height: 10px;
     background: linear-gradient(135deg, #ffedd5, #f97316);
     box-shadow: 0 0 12px rgba(249,115,22,0.95);
 }
-.crate-tile-deco--mythical .deco-star {
+.crate-tile-deco__mythical .deco-star {
     font-size: 0.7rem;
     line-height: 1;
     color: #fca5a5;
     text-shadow: 0 0 8px #ef4444, 0 0 14px rgba(239,68,68,0.7);
     animation: mythStarPulse 1.6s ease-in-out infinite;
 }
-.crate-tile-deco--mythical .deco-star:last-child {
+.crate-tile-deco__mythical .deco-star:last-child {
     animation-delay: 0.35s;
 }
-.crate-tile-deco--mythical .deco-ring {
+.crate-tile-deco__mythical .deco-ring {
     width: 12px;
     height: 12px;
     border: 2px solid #f87171;
@@ -5690,7 +5772,7 @@ button.btn-yes {
 }
 .crate-sink-name { font-weight: 700; font-size: 0.92rem; }
 .crate-sink-desc { font-size: 0.78rem; color: var(--muted-color); margin-top: 2px; }
-.onboard-panel--tutorial {
+.onboard-panel__tutorial {
     width: min(520px, 96vw);
 }
 .tutorial-visual {
@@ -5712,7 +5794,6 @@ button.btn-yes {
     max-height: 180px;
 }
 
-/* ── Spotlight Tutorial Overlay ── */
 .tutorial-overlay {
     position: fixed;
     inset: 0;
@@ -5726,14 +5807,11 @@ button.btn-yes {
 }
 .tutorial-overlay.hidden { display: none !important; pointer-events: none !important; visibility: hidden !important; }
 
-/* While the tutorial scrolls the page, the spotlight tracks it exactly
-   (no easing) so it glides with the content instead of chasing it. */
 .tutorial-overlay.tutorial-instant .tutorial-spotlight,
 .tutorial-overlay.tutorial-instant .tutorial-ring {
     transition: none !important;
 }
 
-/* The walkthrough freezes the app: no page scrolling while it runs. */
 html.tutorial-lock,
 body.tutorial-lock {
     overflow: hidden !important;
@@ -5750,8 +5828,6 @@ body.tutorial-lock {
     pointer-events: none;
 }
 
-/* Spotlight hole that reveals the target element.
-   The huge spread shadow darkens everything OUTSIDE the hole. */
 .tutorial-spotlight {
     position: absolute;
     z-index: 2;
@@ -5764,7 +5840,6 @@ body.tutorial-lock {
                 width 0.4s ease, height 0.4s ease, border-radius 0.4s ease;
 }
 
-/* Pulsing ring around the target element */
 .tutorial-ring {
     position: absolute;
     z-index: 3;
@@ -5783,7 +5858,6 @@ body.tutorial-lock {
     100% { transform: scale(1); opacity: 0.8; }
 }
 
-/* Tutorial instruction card */
 .tutorial-card {
     position: absolute;
     z-index: 4;
@@ -5931,15 +6005,11 @@ body.tutorial-lock {
     pointer-events: auto;
 }
 
-/* Target element gets a subtle extra highlight while spotlighted.
-   NOTE: never force `position` here — that would move fixed/sticky targets
-   out from under the spotlight hole. */
 .tutorial-target {
     outline: 2px solid var(--accent-color, #6c5ce7) !important;
     outline-offset: 2px !important;
 }
 
-/* Ensure spotlight elements are above modals/panels */
 .tutorial-overlay .onboard-overlay,
 .tutorial-overlay .modal-overlay,
 .tutorial-overlay .crates-page,
@@ -5988,7 +6058,7 @@ body.tutorial-lock {
     display: none !important;
     pointer-events: none !important;
 }
-.onboard-panel--personalize { max-width: 480px; }
+.onboard-panel__personalize { max-width: 480px; }
 .personalize-options {
   display: flex;
   flex-direction: column;
@@ -7066,8 +7136,7 @@ body.auth-visible .app-footer-links { display: none; }
 }
 .quests-fab { bottom: 87px; }
 .voice-fab { bottom: 149px; }
-/* Hovering a FAB must not push a neighbour or cover a bigger element:
-   the growth happens in scale only, and the FAB keeps its own box. */
+
 .voice-fab:hover, .day-echo-fab:hover, .quests-fab:hover {
   transform: scale(1.1);
   border-color: var(--accent-color, #6c5ce7);
@@ -7756,17 +7825,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
   font-size: 0.78rem;
 }
 
-/* stage write test ok */
-
-
-/* ==========================================================================
-   MOMENTO FUTURISTIC DESIGN SYSTEM
-   Aurora backdrop, glass cards, gradient rings, live charts, smooth motion.
-   ========================================================================== */
-
-/* The futuristic palette is 100% theme-driven.
-   applySavedTheme() rewrites the --fx-* primitives whenever the theme
-   changes, so every glow/gradient/surface below follows the user's theme. */
 :root {
     --fx-primary: var(--accent-color);
     --fx-secondary: var(--accent-hover);
@@ -7834,7 +7892,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     50% { opacity: 0.85; }
 }
 
-/* ---------- Aurora backdrop ---------- */
 .fx-aurora {
     position: fixed;
     inset: 0;
@@ -7878,7 +7935,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     -webkit-mask-image: radial-gradient(ellipse at 50% 40%, #000 20%, transparent 78%);
 }
 
-/* ---------- Page shell ---------- */
 .music-page {
     position: fixed;
     inset: 0;
@@ -7950,7 +8006,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     transform: rotate(90deg);
 }
 
-/* ---------- Layout ---------- */
 .fx-focus-layout {
     display: grid;
     grid-template-columns: minmax(320px, 1.05fr) minmax(300px, 0.95fr);
@@ -7966,7 +8021,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     .fx-focus-layout { grid-template-columns: 1fr; }
 }
 
-/* ---------- Glass card ---------- */
 .fx-card {
     position: relative;
     background: linear-gradient(160deg, var(--fx-glass), rgba(255,255,255,0.025));
@@ -8040,7 +8094,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     letter-spacing: 0;
 }
 
-/* ---------- Hero timer ---------- */
 .fx-hero-card { text-align: center; padding-top: 20px; }
 .fx-hero-head {
     display: flex;
@@ -8127,7 +8180,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     font-size: 0.92rem;
 }
 
-/* ---------- Buttons ---------- */
 .fx-controls {
     display: flex !important;
     justify-content: center;
@@ -8171,7 +8223,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
 }
 .fx-btn-primary:hover { box-shadow: 0 14px 32px rgba(var(--fx-secondary-rgb), 0.6); }
 
-/* ---------- Stats ---------- */
 .fx-stat-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -8210,7 +8261,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     color: var(--muted-color);
 }
 
-/* ---------- Chart ---------- */
 .fx-chart {
     display: flex;
     align-items: flex-end;
@@ -8239,7 +8289,8 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
 .fx-chart-bar {
     width: 100%;
     max-width: 22px;
-    min-height: 4px;
+    
+    min-height: 0;
     border-radius: 7px 7px 3px 3px;
     background: var(--fx-grad);
     box-shadow: 0 0 16px rgba(var(--fx-secondary-rgb), 0.45);
@@ -8277,7 +8328,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     line-height: 1.35;
 }
 
-/* ---------- Micro tasks ---------- */
 .fx-micro {
     text-align: left;
     border-top: 1px solid var(--fx-line);
@@ -8286,7 +8336,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
 }
 .fx-micro .focus-micro-header { justify-content: space-between; }
 
-/* ---------- Search / library inside new cards ---------- */
 .fx-card .music-search-input {
     background: rgba(0,0,0,0.25);
     border: 1px solid var(--fx-line-strong);
@@ -8359,7 +8408,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
 }
 .fx-card .music-track-label { font-size: 0.8rem; color: var(--muted-color); }
 
-/* ---------- Global polish for the rest of the app ---------- */
 .card,
 .preset-sidebar,
 .quests-panel,
@@ -8397,10 +8445,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     .fx-card, .fx-chart-bar { animation: none !important; }
 }
 
-
-/* ==========================================================================
-   QUESTS OVERHAUL - bigger panel, live stats, adaptive patterns
-   ========================================================================== */
 .quests-panel {
     position: fixed;
     left: 50%;
@@ -8495,7 +8539,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     transform: rotate(90deg);
 }
 
-/* Summary numbers */
 .qp-summary {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -8536,7 +8579,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     color: var(--muted-color, #9a96b0);
 }
 
-/* Pattern breakdown */
 .qp-patterns {
     margin: 6px 20px 4px;
     padding: 12px 14px;
@@ -8602,6 +8644,118 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     color: var(--muted-color, #9a96b0);
     font-variant-numeric: tabular-nums;
 }
+.qp-pattern-detail {
+    flex-shrink: 0;
+    font-size: 0.66rem;
+    font-weight: 600;
+    color: var(--muted-color, #9a96b0);
+    opacity: 0.85;
+    font-variant-numeric: tabular-nums;
+    min-width: 74px;
+    text-align: right;
+}
+.btn-info.is-on {
+    background: var(--accent-color) !important;
+    color: #fff !important;
+    border-color: var(--accent-color) !important;
+}
+
+.focus-length-trigger {
+    cursor: pointer;
+    
+    pointer-events: auto;
+    border-radius: 14px;
+    padding: 4px 12px;
+    position: relative;
+    isolation: isolate;
+    transition: box-shadow 0.18s var(--fx-ease);
+    outline: none;
+}
+
+.focus-length-trigger::before {
+    content: "";
+    position: absolute;
+    inset: -6px -14px;
+    border-radius: 18px;
+    background: rgba(6, 4, 14, 0);
+    transition: background 0.18s var(--fx-ease);
+    z-index: -1;
+    pointer-events: none;
+}
+.focus-length-trigger:hover::before,
+.focus-length-trigger.is-open::before {
+    background: rgba(6, 4, 14, 0.55);
+}
+.focus-length-trigger:hover,
+.focus-length-trigger.is-open {
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-color, #6c5ce7) 45%, transparent),
+                0 0 22px rgba(var(--fx-primary-rgb, 108,92,231), 0.35);
+}
+.focus-length-trigger::after {
+    content: "▾";
+    display: inline-block;
+    margin-left: 8px;
+    font-size: 0.8rem;
+    line-height: 1;
+    vertical-align: 0.18em;
+    color: var(--muted-color, #9a96b0);
+    text-shadow: none;
+    opacity: 0;
+    transition: opacity 0.18s;
+}
+.focus-length-trigger:hover::after,
+.focus-length-trigger.is-open::after { opacity: 0.85; }
+.focus-length-menu {
+    position: fixed;
+    z-index: 2147483000;
+    min-width: 176px;
+    padding: 6px;
+    border-radius: 14px;
+    background: linear-gradient(180deg, rgba(24,18,42,0.97), rgba(30,22,52,0.97));
+    border: 1px solid color-mix(in srgb, var(--accent-color, #6c5ce7) 55%, transparent);
+    box-shadow: 0 18px 44px rgba(0,0,0,0.55), 0 0 26px color-mix(in srgb, var(--accent-color, #6c5ce7) 28%, transparent);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    animation: focusLenIn 0.18s ease;
+}
+@keyframes focusLenIn {
+    from { opacity: 0; transform: translateY(-6px) scale(0.97); }
+    to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+.focus-length-item {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+    padding: 8px 12px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: var(--text-color, #e2def8);
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+    transition: background 0.16s;
+}
+.focus-length-item:hover:not(:disabled) { background: rgba(255,255,255,0.08); }
+.focus-length-item.is-active {
+    background: color-mix(in srgb, var(--accent-color, #6c5ce7) 22%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-color, #6c5ce7) 45%, transparent);
+}
+.focus-length-item.is-locked { opacity: 0.5; cursor: not-allowed; }
+.focus-length-time {
+    font-size: 0.95rem;
+    font-weight: 800;
+    font-variant-numeric: tabular-nums;
+}
+.focus-length-name {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--muted-color, #9a96b0);
+}
 .qp-pattern-note {
     margin: 10px 0 0;
     font-size: 0.74rem;
@@ -8625,8 +8779,7 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     flex-direction: column;
     gap: 10px;
 }
-/* The header, stats and patterns keep their natural height; only the quest
-   list scrolls, so the patterns are never clipped off the bottom. */
+
 .quests-panel-header,
 .qp-summary,
 .qp-patterns {
@@ -8712,18 +8865,12 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
     transition: width 0.5s var(--fx-ease);
 }
 
-/* ==========================================================================
-   NOW PLAYING BAR - futuristic + freely draggable
-   ========================================================================== */
 .now-playing-bar {
     position: fixed !important;
     bottom: 18px;
     right: 72px;
     left: auto;
-    /* The bar must never grow to the full song name: pin the width and let
-       the title truncate instead. box-sizing matters - without it the pinned
-       width is the CONTENT width and the padding is added on top, so the bar
-       grew by exactly the padding amount while dragging. */
+    
     box-sizing: border-box !important;
     width: min(430px, calc(100vw - 110px)) !important;
     max-width: calc(100vw - 110px) !important;
@@ -8832,9 +8979,6 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
 }
 .now-playing-bar.hidden { display: none !important; }
 
-/* ==========================================================================
-   HIDE FLOATING SIDE ICONS ON EVERY PAGE EXCEPT THE MAIN SCHEDULE PAGE
-   ========================================================================== */
 body:has(#music-page:not(.hidden)) .quests-fab,
 body:has(#music-page:not(.hidden)) .voice-fab,
 body:has(#crates-page:not(.hidden)) .quests-fab,
@@ -8869,18 +9013,6 @@ body.modal-open .voice-fab {
     transition: box-shadow 0.3s var(--fx-ease), border-color 0.3s var(--fx-ease), transform 0.18s var(--fx-ease);
 }
 
-
-/* ==========================================================================
-   GOOGLE MATERIAL SYMBOLS + FULLY CUSTOM FORM CONTROLS
-   ========================================================================== */
-
-/* --------------------------------------------------------------------------
-   MATERIAL SYMBOLS (Google) — self-hosted
-   The icon font is subsetted to exactly the icons this app uses (133 KB) and
-   served by the app itself, so the icons work offline and can never fall
-   back to raw emoji. The Google CDN stays as a second source in case the
-   local file is missing.
-   -------------------------------------------------------------------------- */
 @font-face {
     font-family: 'Material Symbols Rounded';
     font-style: normal;
@@ -8908,10 +9040,7 @@ body.modal-open .voice-fab {
     vertical-align: -0.16em;
     user-select: none;
     transition: font-variation-settings 0.25s var(--fx-ease), color 0.25s var(--fx-ease);
-    /* Icons must own their colour. Gradient headings set `color: transparent`
-       (to clip the gradient into the glyphs); without this the icon inherited
-       that transparent fill and disappeared while its glow kept glowing -
-       the "emoji hidden behind the glow" bug in every menu. */
+    
     color: var(--fx-icon-color, var(--text-color, #ece8ff));
     -webkit-text-fill-color: currentColor;
     background: none;
@@ -8923,14 +9052,13 @@ body.modal-open .voice-fab {
 .material-symbols-rounded:hover {
     font-variation-settings: 'FILL' 1, 'wght' 700, 'GRAD' 0, 'opsz' 24;
 }
-/* Inline per-icon colours (quest icons, rarity chips) still win. */
+
 .material-symbols-rounded[style*="color"] {
     color: inherit;
     -webkit-text-fill-color: currentColor;
     filter: none;
 }
 
-/* ---------- Text inputs ---------- */
 input[type="text"],
 input[type="search"],
 input[type="email"],
@@ -9002,7 +9130,6 @@ input[type="number"]::-webkit-inner-spin-button {
 }
 input[type="number"] { -moz-appearance: textfield; }
 
-/* ---------- Textareas ---------- */
 textarea {
     background: var(--fx-input-bg) !important;
     border: 1.5px solid rgba(255, 255, 255, 0.1) !important;
@@ -9016,7 +9143,6 @@ textarea {
     transition: border-color 0.22s var(--fx-ease), box-shadow 0.22s var(--fx-ease);
 }
 
-/* ---------- Selects ---------- */
 select {
     background: var(--fx-input-bg) !important;
     border: 1.5px solid rgba(255, 255, 255, 0.1) !important;
@@ -9051,7 +9177,6 @@ select option {
     color: var(--text-color);
 }
 
-/* ---------- Range sliders ---------- */
 input[type="range"] {
     -webkit-appearance: none;
     appearance: none;
@@ -9100,7 +9225,6 @@ input[type="range"]::-moz-range-thumb {
     box-shadow: 0 3px 12px rgba(0,0,0,0.5), 0 0 16px rgba(var(--fx-primary-rgb), 0.6);
 }
 
-/* ---------- Checkboxes ---------- */
 input[type="checkbox"] {
     -webkit-appearance: none;
     appearance: none;
@@ -9146,7 +9270,6 @@ input[type="checkbox"]:disabled {
     cursor: not-allowed;
 }
 
-/* ---------- Buttons ---------- */
 button {
     font-family: inherit;
     cursor: pointer;
@@ -9258,7 +9381,6 @@ textarea:focus-visible {
     transform: translateY(0) scale(0.97);
 }
 
-/* Shine sweep on the primary actions */
 .btn-primary::after,
 .btn-save-final::after,
 .btn-warning::after {
@@ -9273,7 +9395,6 @@ textarea:focus-visible {
     pointer-events: none;
 }
 
-/* ---------- Icon-only buttons ---------- */
 .delete-btn,
 .icon-btn {
     border-radius: 10px !important;
@@ -9289,7 +9410,6 @@ textarea:focus-visible {
     box-shadow: 0 0 18px rgba(244, 63, 94, 0.4);
 }
 
-/* ---------- Scrollbars ---------- */
 * {
     scrollbar-width: thin;
     scrollbar-color: rgba(var(--fx-primary-rgb), 0.55) transparent;
@@ -9307,7 +9427,6 @@ textarea:focus-visible {
     background-clip: padding-box;
 }
 
-/* ---------- Search bars ---------- */
 input[type="search"]::-webkit-search-cancel-button,
 input[type="search"]::-webkit-search-decoration {
     -webkit-appearance: none;
@@ -9315,10 +9434,6 @@ input[type="search"]::-webkit-search-decoration {
 }
 .micro-add-row input::before { content: none; }
 
-
-/* ==========================================================================
-   MAIN SCREEN - glass, gradient, alive
-   ========================================================================== */
 .card {
     position: relative;
     background: linear-gradient(165deg, rgba(255,255,255,0.055), rgba(255,255,255,0.018)) !important;
@@ -9362,7 +9477,6 @@ input[type="search"]::-webkit-search-decoration {
     background: linear-gradient(90deg, transparent, rgba(var(--fx-primary-rgb),0.4), rgba(var(--fx-tertiary-rgb),0.25), transparent);
 }
 
-/* ---------- Day tabs ---------- */
 .day-tabs { gap: 7px; margin-bottom: 18px; }
 .day-tab {
     position: relative;
@@ -9391,7 +9505,6 @@ input[type="search"]::-webkit-search-decoration {
     transform: translateY(-1px);
 }
 
-/* ---------- Nav ---------- */
 .nav-btn {
     background: var(--fx-glass) !important;
     border: 1.5px solid rgba(255,255,255,0.1) !important;
@@ -9407,7 +9520,6 @@ input[type="search"]::-webkit-search-decoration {
     box-shadow: 0 8px 20px rgba(0,0,0,0.3);
 }
 
-/* ---------- Schedule banner ---------- */
 .schedule-info-banner {
     background: var(--fx-glass) !important;
     border: 1px solid var(--fx-line) !important;
@@ -9417,7 +9529,6 @@ input[type="search"]::-webkit-search-decoration {
     box-shadow: inset 0 1px 0 var(--fx-glass);
 }
 
-/* ---------- Task rows ---------- */
 .task-row {
     position: relative;
     background: var(--fx-glass) !important;
@@ -9469,7 +9580,6 @@ input[type="search"]::-webkit-search-decoration {
 }
 .task-row:hover .time-display { border-color: rgba(var(--fx-primary-rgb),0.45) !important; color: var(--fx-highlight) !important; }
 
-/* ---------- Quick actions ---------- */
 .quick-action-btn {
     background: rgba(255,255,255,0.045) !important;
     border: 1px solid rgba(255,255,255,0.085) !important;
@@ -9488,7 +9598,6 @@ input[type="search"]::-webkit-search-decoration {
 }
 .quick-action-btn .material-symbols-rounded { margin-right: 4px; }
 
-/* ---------- Add block ---------- */
 .add-block-btn {
     width: 100%;
     background: rgba(var(--fx-primary-rgb),0.06) !important;
@@ -9508,7 +9617,6 @@ input[type="search"]::-webkit-search-decoration {
     box-shadow: 0 10px 26px rgba(var(--fx-secondary-rgb),0.26);
 }
 
-/* ---------- Save + notes + bio ---------- */
 .save-master-btn {
     background: linear-gradient(135deg, var(--fx-primary), var(--fx-secondary)) !important;
     border: 1px solid transparent !important;
@@ -9548,9 +9656,6 @@ input[type="search"]::-webkit-search-decoration {
     font-size: 0.92rem !important;
 }
 
-/* ==========================================================================
-   CRATES + BOOSTERS PAGES
-   ========================================================================== */
 .crates-page, .boosters-page {
     position: fixed;
     inset: 0;
@@ -9615,7 +9720,6 @@ input[type="search"]::-webkit-search-decoration {
     box-shadow: 0 10px 26px rgba(0,0,0,0.28);
 }
 
-/* ---------- Crate reel ---------- */
 .crate-reel-window {
     border-radius: 18px !important;
     border: 2px solid rgba(var(--fx-primary-rgb),0.55) !important;
@@ -9624,7 +9728,7 @@ input[type="search"]::-webkit-search-decoration {
     box-shadow: 0 0 40px rgba(var(--fx-secondary-rgb),0.32), inset 0 0 30px rgba(0,0,0,0.6) !important;
 }
 .crate-reel-pointer {
-    /* Kept in sync with the arrow defined above: no width, no line. */
+    
     width: 0 !important;
     background: transparent !important;
     box-shadow: none !important;
@@ -9636,7 +9740,6 @@ input[type="search"]::-webkit-search-decoration {
 }
 .crate-tile:hover { filter: brightness(1.25); }
 
-/* ---------- Crate result ---------- */
 .crate-result-modal {
     background: rgba(6,4,12,0.82) !important;
     backdrop-filter: blur(8px);
@@ -9659,7 +9762,6 @@ input[type="search"]::-webkit-search-decoration {
 }
 .crate-result-label { font-size: 1.35rem; font-weight: 900; }
 
-/* ---------- Page close buttons on full pages ---------- */
 .crates-page .btn-cancel,
 .boosters-page .btn-cancel,
 .calendar-page .btn-cancel,
@@ -9676,11 +9778,6 @@ input[type="search"]::-webkit-search-decoration {
     background: rgba(var(--fx-quaternary-rgb),0.16) !important;
 }
 
-/* ==========================================================================
-   QUEST PANEL FIXES
-   A definite height lets the quest list scroll instead of being clipped,
-   and the close button now sits vertically centred next to the title.
-   ========================================================================== */
 .quests-panel {
     height: min(780px, calc(100vh - 60px));
     max-height: min(780px, calc(100vh - 60px));
@@ -9703,7 +9800,7 @@ input[type="search"]::-webkit-search-decoration {
     -webkit-overflow-scrolling: touch;
 }
 .quest-card { scroll-margin: 8px; }
-/* Keep the quests UI above the always-on-top now-playing bar and voice HUD. */
+
 .quests-panel { z-index: 20060; }
 .quest-detail-overlay { z-index: 20070; }
 @media (max-width: 640px) {
@@ -9714,28 +9811,12 @@ input[type="search"]::-webkit-search-decoration {
     }
 }
 
-/* The now-playing bar keeps its size while it is dragged - it used to
-   switch to width:max-content, which stretched the bar instead of moving it. */
 .now-playing-bar.widget-repositioned,
 .now-playing-bar.dragging {
     width: min(360px, calc(100vw - 24px));
     max-width: min(360px, calc(100vw - 24px));
 }
 
-
-/* ===== core-fixes ===== */
-/* ==========================================================================
-   MOMENTO 9.5.2 - CORE LAYOUT, SCROLL & GLOW FIXES
-   Appended after the futuristic design system so it wins on specificity.
-   Theme-driven only: every colour comes from the --fx-* / theme variables.
-   ========================================================================== */
-
-/* --------------------------------------------------------------------------
-   1. ROUNDED-CORNER GLOWS
-   A glow must always follow the rounded shape of the element it belongs to.
-   box-shadow already respects border-radius, so the fix is to give every
-   floating control a rounded radius (and never leave a square pseudo glow).
-   -------------------------------------------------------------------------- */
 .voice-fab,
 .quests-fab,
 .day-echo-fab {
@@ -9756,35 +9837,30 @@ input[type="search"]::-webkit-search-decoration {
     box-shadow: -12px 0 44px rgba(0,0,0,0.55), 0 0 0 1px var(--fx-line) inset;
 }
 
-/* --------------------------------------------------------------------------
-   2. ONE SCROLL REGION PER SCREEN
-   The screen shell owns the scrollbar; every inner list simply grows.
-   -------------------------------------------------------------------------- */
-/* Modals: the .modal-box is the only scroller, the body never scrolls. */
 .modal-overlay .modal-body {
     overflow: visible !important;
     max-height: none !important;
 }
-/* Progress / levels panel */
+
 .ranks-ladder,
 .ranks-ladder.ranks-rewards-merged {
     overflow: visible !important;
     max-height: none !important;
 }
-/* Focus + music page */
+
 .music-search-results,
 .music-track-list {
     overflow: visible !important;
     max-height: none !important;
 }
-/* Crates + boosters */
+
 .crates-list,
 .booster-inventory,
 .crate-reel-window {
     overflow: visible !important;
     max-height: none !important;
 }
-/* To-dos drawer: the drawer itself is the single scroll region */
+
 .todo-drawer {
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -9794,7 +9870,7 @@ input[type="search"]::-webkit-search-decoration {
     flex: 0 0 auto;
     min-height: 0;
 }
-/* Settings, customiser and the builder modals */
+
 .backup-list,
 .builder-tasks-list,
 .preview-blocks,
@@ -9802,14 +9878,11 @@ input[type="search"]::-webkit-search-decoration {
     overflow: visible !important;
     max-height: none !important;
 }
-/* The preset sidebar is a hover drawer: it scrolls on its own, the page does not */
+
 .sidebar-content {
     overscroll-behavior: contain;
 }
 
-/* --------------------------------------------------------------------------
-   3. FLOATING CONTROLS MUST NEVER COVER A CLOSE BUTTON
-   -------------------------------------------------------------------------- */
 body:has(.modal-overlay:not(.hidden)) .sidebar-toggle-btn,
 body:has(.modal-overlay.show) .sidebar-toggle-btn,
 body:has(#music-page:not(.hidden)) .sidebar-toggle-btn,
@@ -9821,11 +9894,6 @@ body.modal-open .sidebar-toggle-btn {
     display: none !important;
 }
 
-/* --------------------------------------------------------------------------
-   4. QUESTS PANEL
-   The whole panel is one scroll region (header stays pinned, everything
-   else scrolls together) and the close button is centred with the title.
-   -------------------------------------------------------------------------- */
 .quests-panel {
     overflow: hidden;
     height: min(780px, calc(100vh - 60px));
@@ -9889,9 +9957,6 @@ body.modal-open .sidebar-toggle-btn {
     }
 }
 
-/* --------------------------------------------------------------------------
-   5. THEME-AWARE INPUTS (the native date field looked like an error)
-   -------------------------------------------------------------------------- */
 input[type="date"]::-webkit-calendar-picker-indicator {
     filter: invert(0.75) sepia(0.2) saturate(3) hue-rotate(var(--fx-hue, 0deg));
     opacity: 0.8;
@@ -9903,14 +9968,6 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     box-shadow: 0 0 0 3px var(--fx-accent-soft);
 }
 
-
-/* ===== calendar-timeline ===== */
-/* ==========================================================================
-   MOMENTO — CALENDAR + TIMELINE FUTURISTIC REFRESH
-   Append-ready CSS. Theme-driven only; no root tokens or script required.
-   ========================================================================== */
-
-/* ---------- Shared page shell: aurora ambience + grid lines ---------- */
 #calendar-page,
 #timeline-page {
     position: fixed;
@@ -9948,7 +10005,6 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     background-clip: padding-box;
 }
 
-/* ---------- Shared page headers and toolbars ---------- */
 .calendar-page-header,
 .timeline-page-header {
     position: relative;
@@ -10039,11 +10095,6 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     box-shadow: 0 12px 28px rgba(var(--fx-secondary-rgb), 0.46);
 }
 
-/* ==========================================================================
-   CALENDAR PAGE
-   ========================================================================== */
-
-/* The page itself is the only scroll region. Both columns grow naturally. */
 .calendar-page {
     display: flex;
     flex-direction: column;
@@ -10187,7 +10238,6 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     gap: 8px;
 }
 
-/* The calendar gantt grows with the page and never creates an inner scrollbar. */
 .cal-day-timeline.cal-gantt {
     overflow: visible;
     max-height: none;
@@ -10325,10 +10375,6 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     box-shadow: inset 0 1px 0 var(--fx-glass);
 }
 
-/* ==========================================================================
-   TIMELINE PAGE
-   ========================================================================== */
-
 .timeline-page {
     display: flex;
     flex-direction: column;
@@ -10355,7 +10401,6 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     box-shadow: inset 0 1px 0 var(--fx-glass);
 }
 
-/* The timeline body and all descendants grow with the page. */
 .timeline-page-body {
     flex: 0 0 auto;
     min-height: 0;
@@ -10503,9 +10548,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 }
 
 .tl-vblock {
-    /* Every block looks the same. Done blocks are the same shape and colour,
-       just dimmed - a completely different hue per block looked like two
-       different schedules. */
+    
     background-color: var(--fx-panel-bg-2) !important;
     background-image: linear-gradient(135deg,
         rgba(var(--fx-primary-rgb), 0.88),
@@ -10570,7 +10613,6 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     background: rgba(var(--fx-primary-rgb), 0.18);
 }
 
-/* ---------- Motion preferences ---------- */
 @media (prefers-reduced-motion: reduce) {
     #calendar-page,
     #timeline-page {
@@ -10587,34 +10629,11 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     }
 }
 
-
-/* ==========================================================================
-   MOMENTO 9.5.3 — FINAL FUTURISTIC PASS
-   --------------------------------------------------------------------------
-   1. Complete, theme-derived colour tokens (no undefined variables)
-   2. Exactly ONE scroll region per screen
-   3. Every glow follows the rounded shape of the element it belongs to
-   4. Futuristic restyle of the screens that were still flat:
-      to-dos drawer, settings, XP popover, quests, week review, crates
-   Nothing in this file hard-codes a brand colour: everything is derived
-   from the active theme through the --fx-* tokens.
-   ========================================================================== */
-
-/* --------------------------------------------------------------------------
-   1. COMPLETE THEME TOKEN SET
-   --------------------------------------------------------------------------
-   --fx-cyan / --fx-purple / --fx-hue were referenced by the futuristic
-   stylesheet but never defined, so the timer numerals, secondary buttons
-   and track rows were rendering with fallback colours instead of theme
-   colours. They are aliased here (and re-set by applySavedTheme() in JS
-   whenever the theme changes).
-   -------------------------------------------------------------------------- */
 :root {
     --fx-cyan: var(--fx-tertiary);
     --fx-purple: var(--fx-primary);
     --fx-hue: 0deg;
 
-    /* Semantic accents tinted towards the active theme so they never clash. */
     --fx-success: color-mix(in srgb, #34d399 68%, var(--fx-primary));
     --fx-success-rgb: 52, 211, 153;
     --fx-warn: color-mix(in srgb, #fbbf24 68%, var(--fx-quaternary));
@@ -10622,17 +10641,10 @@ input[type="date"]::-webkit-calendar-picker-indicator {
     --fx-danger: color-mix(in srgb, #f87171 68%, var(--fx-secondary));
     --fx-danger-rgb: 248, 113, 113;
 
-    /* Neutral sheens derived from the theme text colour, never pure white. */
     --fx-sheen: color-mix(in srgb, var(--text-color) 14%, transparent);
     --fx-sheen-2: color-mix(in srgb, var(--text-color) 7%, transparent);
 }
 
-/* --------------------------------------------------------------------------
-   2. ONE SCROLL REGION PER SCREEN
-   --------------------------------------------------------------------------
-   The foreground screen owns the scrollbar. Everything behind it is frozen
-   so the wheel can never scroll two different areas at once.
-   -------------------------------------------------------------------------- */
 body:has(#music-page:not(.hidden)),
 body:has(#crates-page:not(.hidden)),
 body:has(#boosters-page:not(.hidden)),
@@ -10658,7 +10670,6 @@ body:has(#quests-panel.show) .sidebar-content {
     overflow: hidden !important;
 }
 
-/* ---- Modals: header + footer stay put, the body is the only scroller ---- */
 .modal-overlay .modal-box {
     display: flex;
     flex-direction: column;
@@ -10686,13 +10697,6 @@ body:has(#quests-panel.show) .sidebar-content {
     background-clip: padding-box;
 }
 
-/* --------------------------------------------------------------------------
-   3. ROUNDED GLOWS
-   --------------------------------------------------------------------------
-   A glow must trace the rounded silhouette of its element. box-shadow already
-   respects border-radius, so every glowing control gets a real radius and any
-   decorative pseudo-element inherits it.
-   -------------------------------------------------------------------------- */
 .close-btn,
 .nav-btn,
 .btn-cancel,
@@ -10782,9 +10786,6 @@ body:has(#quests-panel.show) .sidebar-content {
     box-shadow: 0 0 16px rgba(var(--fx-danger-rgb), 0.7);
 }
 
-/* --------------------------------------------------------------------------
-   4. TO-DOS DRAWER — futuristic glass drawer, one scroll region
-   -------------------------------------------------------------------------- */
 .todo-drawer {
     width: min(430px, 94vw);
     max-width: 94vw;
@@ -10956,9 +10957,6 @@ body:has(#quests-panel.show) .sidebar-content {
     color: var(--fx-highlight);
 }
 
-/* --------------------------------------------------------------------------
-   5. APP SETTINGS PANEL — futuristic glass popover
-   -------------------------------------------------------------------------- */
 .app-settings-panel {
     right: 16px;
     bottom: 74px;
@@ -11053,9 +11051,6 @@ body:has(#quests-panel.show) .sidebar-content {
     border-radius: 13px;
 }
 
-/* --------------------------------------------------------------------------
-   6. XP PILL POPOVER — glass menu, one scroll region
-   -------------------------------------------------------------------------- */
 .profile-menu {
     background:
         radial-gradient(360px 220px at 100% 0%, rgba(var(--fx-primary-rgb), 0.22), transparent 72%),
@@ -11090,14 +11085,6 @@ body:has(#quests-panel.show) .sidebar-content {
     box-shadow: 0 6px 18px rgba(var(--fx-primary-rgb), 0.22);
 }
 
-/* --------------------------------------------------------------------------
-   7. QUESTS PANEL — the whole panel is one scroll region
-   --------------------------------------------------------------------------
-   The header, the summary, the pattern card and the quest list all travel
-   together inside a single scroller, so there is never a second scrollbar
-   inside the panel. The close button is a square, vertically centred with
-   the title.
-   -------------------------------------------------------------------------- */
 .quests-panel {
     height: min(780px, calc(100vh - 60px));
     max-height: min(780px, calc(100vh - 60px));
@@ -11178,9 +11165,6 @@ body:has(#quests-panel.show) .sidebar-content {
     border-radius: 999px;
 }
 
-/* --------------------------------------------------------------------------
-   8. WEEKLY REVIEW — readable bars, glass stat cards
-   -------------------------------------------------------------------------- */
 .review-verdict {
     border-radius: 16px;
     padding: 13px 16px;
@@ -11299,9 +11283,6 @@ body:has(#quests-panel.show) .sidebar-content {
     transition: width 0.6s var(--fx-ease);
 }
 
-/* --------------------------------------------------------------------------
-   9. CRATES + BOOSTERS — rounded glows on every tier / item
-   -------------------------------------------------------------------------- */
 .crate-tier-card {
     border-radius: 18px;
     transition: transform 0.24s var(--fx-ease), box-shadow 0.24s var(--fx-ease),
@@ -11335,9 +11316,6 @@ body:has(#quests-panel.show) .sidebar-content {
     border-radius: 18px;
 }
 
-/* --------------------------------------------------------------------------
-   10. FOCUS MODAL (built at runtime) — glass shell
-   -------------------------------------------------------------------------- */
 .focus-modal {
     border-radius: 24px;
     background:
@@ -11354,9 +11332,6 @@ body:has(#quests-panel.show) .sidebar-content {
     overscroll-behavior: contain;
 }
 
-/* --------------------------------------------------------------------------
-   11. REDUCED MOTION
-   -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
     .todo-drawer,
     .app-settings-panel,
@@ -11369,19 +11344,10 @@ body:has(#quests-panel.show) .sidebar-content {
     }
 }
 
-/* --------------------------------------------------------------------------
-   12. PAGE SHELL CLEARANCE + SHAPED GLOWS
-   --------------------------------------------------------------------------
-   The floating now-playing bar needs a little breathing room at the bottom of
-   each full-screen page, but not so much that an otherwise-empty page grows a
-   pointless scrollbar.
-   -------------------------------------------------------------------------- */
 .music-page { padding-bottom: 66px; }
 .crates-page,
 .boosters-page { padding-bottom: 66px; }
 
-/* A decorative glow layer always copies the rounded silhouette of its host,
-   so no glow ever spills out as a hard square. */
 .close-btn::before,
 .close-btn::after,
 .nav-btn::before,
@@ -11401,26 +11367,8 @@ body:has(#quests-panel.show) .sidebar-content {
     border-radius: inherit;
 }
 
-
-/* ==========================================================================
-   MOMENTO 9.5.5 — FIXES FOR THE 9 OUTSTANDING ISSUES
-   --------------------------------------------------------------------------
-   1. Calendar emoji hidden under glow
-   2. Close buttons off-centre / outside border
-   3. Settings panel → Quest-sized centered modal
-   4. AI Chat full-screen + normal → futuristic
-   5. XP awarded screen + toast → futuristic
-   6. To-dos centered with completion stats
-   7. Crates page overflow / "out of box"
-   8. Glows truly rounded (border-radius: inherit on glow layers)
-   9. Week Analyser screen → futuristic
-   ========================================================================== */
-
-/* --------------------------------------------------------------------------
-   1. CALENDAR — emoji not buried under glow
-   -------------------------------------------------------------------------- */
 #calendar-page {
-    padding-top: 80px; /* room for header + emoji */
+    padding-top: 80px; 
 }
 .calendar-page-header {
     z-index: 10;
@@ -11442,9 +11390,6 @@ body:has(#quests-panel.show) .sidebar-content {
     z-index: 2;
 }
 
-/* --------------------------------------------------------------------------
-   2. CLOSE BUTTONS — perfectly centred, never outside
-   -------------------------------------------------------------------------- */
 .modal-header,
 .calendar-page-header,
 .timeline-page-header,
@@ -11460,9 +11405,7 @@ body:has(#quests-panel.show) .sidebar-content {
     justify-content: space-between !important;
     gap: 12px !important;
 }
-/* The quests header stacks its eyebrow above the title row, and the title row
-   spans the full panel width so the X lands in the top-RIGHT corner instead
-   of hugging the "Quests" word. */
+
 .quests-panel-header {
     display: block !important;
     align-items: stretch !important;
@@ -11503,9 +11446,6 @@ body:has(#quests-panel.show) .sidebar-content {
     margin: 0 !important;
 }
 
-/* --------------------------------------------------------------------------
-   3. SETTINGS PANEL → Quest-sized centered modal
-   -------------------------------------------------------------------------- */
 .app-settings-panel {
     position: fixed !important;
     left: 50% !important;
@@ -11569,9 +11509,6 @@ body:has(#quests-panel.show) .sidebar-content {
     gap: 10px;
 }
 
-/* --------------------------------------------------------------------------
-   4. AI CHAT — full-screen & normal both futuristic
-   -------------------------------------------------------------------------- */
 #ai-chat-window {
     border-radius: 20px !important;
     background:
@@ -11642,9 +11579,6 @@ body:has(#quests-panel.show) .sidebar-content {
     box-shadow: 0 10px 26px rgba(var(--fx-secondary-rgb), 0.55) !important;
 }
 
-/* --------------------------------------------------------------------------
-   5. XP AWARDED SCREEN + TOAST — futuristic
-   -------------------------------------------------------------------------- */
 .xp-awarded-overlay,
 .xp-popover {
     border-radius: 22px !important;
@@ -11688,7 +11622,6 @@ body:has(#quests-panel.show) .sidebar-content {
     text-transform: uppercase;
 }
 
-/* Toast */
 .toast,
 #toast-container .toast {
     border-radius: 14px !important;
@@ -11705,9 +11638,6 @@ body:has(#quests-panel.show) .sidebar-content {
 .toast.warning { border-color: rgba(var(--fx-warn-rgb), 0.5) !important; }
 .toast.error { border-color: rgba(var(--fx-danger-rgb), 0.5) !important; }
 
-/* --------------------------------------------------------------------------
-   6. TO-DOS — centered modal with stats
-   -------------------------------------------------------------------------- */
 .todo-drawer {
     position: fixed !important;
     left: 50% !important;
@@ -11814,9 +11744,6 @@ body:has(#quests-panel.show) .sidebar-content {
     border-top: 1px solid var(--fx-glass);
 }
 
-/* --------------------------------------------------------------------------
-   7. CRATES PAGE — contained, no overflow
-   -------------------------------------------------------------------------- */
 .crates-page-header {
     flex: 0 0 auto !important;
     z-index: 5 !important;
@@ -11844,24 +11771,17 @@ body:has(#quests-panel.show) .sidebar-content {
 .crate-reel-wrap {
     overflow: hidden !important;
 }
-/* Recent drops lives in the same scroll column as the rest of the crates
-   page - one scrollbar for the whole page, nothing clipped or hidden. */
+
 .crate-history {
     max-height: none;
     overflow: visible;
 }
 
-/* The spin overlay is a full-viewport layer; only its inner panel is sized.
-   (Capping the overlay itself used to squeeze it into a 560px box pinned to
-   the top-left corner, which cut the reels and the claim button in half.) */
 .crate-spin-overlay {
     max-width: none;
     border-radius: 0;
 }
 
-/* --------------------------------------------------------------------------
-   8. GLOWS — truly rounded (inherit border-radius)
-   -------------------------------------------------------------------------- */
 *::before,
 *::after {
     border-radius: inherit;
@@ -11896,7 +11816,6 @@ body:has(#quests-panel.show) .sidebar-content {
     border-radius: inherit !important;
 }
 
-/* Force rounded box-shadow on all glowing elements */
 .close-btn,
 .nav-btn,
 .day-tab,
@@ -11934,9 +11853,6 @@ body:has(#quests-panel.show) .sidebar-content {
 .todo-remove { border-radius: 10px !important; }
 .todo-bang { border-radius: 8px !important; }
 
-/* --------------------------------------------------------------------------
-   9. WEEK ANALYSER — futuristic
-   -------------------------------------------------------------------------- */
 #analyser-modal {
     z-index: 9997 !important;
 }
@@ -12087,7 +12003,6 @@ body:has(#quests-panel.show) .sidebar-content {
     border-radius: 12px !important;
 }
 
-/* Preview week (Build Your Week) */
 .preview-week-box {
     border-radius: 22px !important;
     background:
@@ -12162,9 +12077,6 @@ body:has(#quests-panel.show) .sidebar-content {
     border-radius: 12px !important;
 }
 
-/* --------------------------------------------------------------------------
-   REDUCED MOTION
-   -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
     .app-settings-panel,
     .todo-drawer,
@@ -12186,21 +12098,6 @@ body:has(#quests-panel.show) .sidebar-content {
     }
 }
 
-/* ==========================================================================
-   MOMENTO 9.5.6 — CRATES, FOCUS ANALYSER, SETTINGS, CALENDAR FIXES
-   --------------------------------------------------------------------------
-   1. Crates page: unstuck from top, centered, proper scroll, no cutoff
-   2. Crate tier cards: gloss, glow doesn't hide icons, proper spacing
-   3. Focus analyser: total focused time, week comparison with growth icons
-   4. Settings page: wider (match quests panel width)
-   5. Version watermark: use package.json version
-   6. Calendar: "Go to today" button, restore current day on close
-   9. No padding above popups that blocks elements on hover
-   ========================================================================== */
-
-/* --------------------------------------------------------------------------
-   1. CRATES PAGE — centered modal, not stuck at top
-   -------------------------------------------------------------------------- */
 .crates-page {
     position: fixed !important;
     inset: auto !important;
@@ -12274,9 +12171,6 @@ body:has(#quests-panel.show) .sidebar-content {
     background-clip: padding-box;
 }
 
-/* --------------------------------------------------------------------------
-   2. CRATE TIER CARDS — gloss, no icon-hiding glow, proper hover
-   -------------------------------------------------------------------------- */
 .crates-tier-grid {
     display: grid !important;
     grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)) !important;
@@ -12356,7 +12250,7 @@ body:has(#quests-panel.show) .sidebar-content {
     box-shadow:
         inset 0 1px 0 var(--fx-glass),
         0 6px 18px rgba(0, 0, 0, 0.35) !important;
-    /* The glow lives BEHIND the icon so it can never wash it out. */
+    
     filter: none !important;
     text-shadow: none !important;
 }
@@ -12394,7 +12288,6 @@ body:has(#quests-panel.show) .sidebar-content {
     flex: 1 1 auto !important;
 }
 
-/* Gloss overlay on hover */
 .crate-tier-card::after {
     content: "";
     position: absolute !important;
@@ -12419,9 +12312,6 @@ body:has(#quests-panel.show) .sidebar-content {
     opacity: 1 !important;
 }
 
-/* --------------------------------------------------------------------------
-   3. CRATE REEL / SPIN OVERLAY — contained
-   -------------------------------------------------------------------------- */
 .crate-reel-wrap {
     overflow: hidden !important;
     border-radius: 18px !important;
@@ -12440,9 +12330,7 @@ body:has(#quests-panel.show) .sidebar-content {
     flex: 0 0 130px !important;
     height: 100% !important;
     border-radius: 0 !important;
-    /* Every side of a tile gets the rarity colour. The old rule painted the
-       right edge in dim white, so the right side looked unlit next to the
-       bright top / bottom / left edges. */
+    
     border-right: 1px solid var(--tile-edge, currentColor) !important;
     display: flex !important;
     align-items: center !important;
@@ -12471,9 +12359,6 @@ body:has(#quests-panel.show) .sidebar-content {
     box-sizing: border-box !important;
 }
 
-/* --------------------------------------------------------------------------
-   4. CRATE RESULT MODAL — futuristic
-   -------------------------------------------------------------------------- */
 .crate-result-modal .crate-result-card {
     border-radius: 20px !important;
     background:
@@ -12499,9 +12384,6 @@ body:has(#quests-panel.show) .sidebar-content {
     pointer-events: none;
 }
 
-/* --------------------------------------------------------------------------
-   5. FOCUS ANALYSER — total time + week comparison
-   -------------------------------------------------------------------------- */
 .focus-stats-card {
     border-radius: 18px !important;
     padding: 20px !important;
@@ -12568,9 +12450,6 @@ body:has(#quests-panel.show) .sidebar-content {
     background: var(--fx-glass) !important;
 }
 
-/* --------------------------------------------------------------------------
-   6. SETTINGS PAGE — wider, matching quests panel
-   -------------------------------------------------------------------------- */
 .app-settings-panel {
     width: min(640px, calc(100vw - 48px)) !important;
     max-height: min(84vh, 820px) !important;
@@ -12590,9 +12469,6 @@ body:has(#quests-panel.show) .sidebar-content {
     padding: 14px !important;
 }
 
-/* --------------------------------------------------------------------------
-   7. CALENDAR — Go to Today button, restore on close
-   -------------------------------------------------------------------------- */
 .calendar-page-header {
     flex-wrap: wrap !important;
     gap: 12px !important;
@@ -12615,9 +12491,6 @@ body:has(#quests-panel.show) .sidebar-content {
     box-shadow: 0 10px 26px rgba(var(--fx-secondary-rgb), 0.55) !important;
 }
 
-/* --------------------------------------------------------------------------
-   8. CRATES INFO / HISTORY — contained
-   -------------------------------------------------------------------------- */
 .crates-info-card {
     border-radius: 16px !important;
     background: var(--fx-glass) !important;
@@ -12647,9 +12520,6 @@ body:has(#quests-panel.show) .sidebar-content {
     background: rgba(var(--fx-primary-rgb), 0.08) !important;
 }
 
-/* --------------------------------------------------------------------------
-   9. NO PADDING ABOVE POPUPS — prevent hover blocking
-   -------------------------------------------------------------------------- */
 .crate-tier-card,
 .quick-action-btn,
 .day-tab,
@@ -12668,7 +12538,6 @@ body:has(#quests-panel.show) .sidebar-content {
     padding-bottom: 12px !important;
 }
 
-/* Ensure hover transforms don't push siblings */
 .crate-tier-card:hover,
 .quick-action-btn:hover,
 .day-tab:hover,
@@ -12676,9 +12545,6 @@ body:has(#quests-panel.show) .sidebar-content {
     z-index: 10 !important;
 }
 
-/* --------------------------------------------------------------------------
-   REDUCED MOTION
-   -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
     .crates-page,
     .crate-tier-card,
@@ -12693,18 +12559,6 @@ body:has(#quests-panel.show) .sidebar-content {
     }
 }
 
-/* ==========================================================================
-   MOMENTO 9.5.6 — CLEANUP: REMOVE OLD CONFLICTING FULL-SCREEN STYLES
-   --------------------------------------------------------------------------
-   The old .crates-page/.calendar-page (fixed inset:0) conflict with new
-   centered modals. This neutralizes them so the new !important rules win.
-   Also fixes: todos click-through, settings padding, calendar icon visibility.
-   ========================================================================== */
-
-/* --------------------------------------------------------------------------
-   1. NEUTRALIZE OLD FULL-SCREEN CRATES/BOOSTERS/CALENDAR
-   -------------------------------------------------------------------------- */
-/* Canonical app-screen visibility: .show opens, .hidden always wins. */
 .app-screen-backdrop {
     position: fixed;
     inset: 0;
@@ -12747,9 +12601,6 @@ body:has(#quests-panel.show) .sidebar-content {
     box-sizing: border-box !important;
 }
 
-/* The calendar is a full-screen workspace, not a modal: the month grid, the
-   day timeline and the event editor all need the room, so it fills the
-   viewport edge to edge and scrolls inside its own two panes. */
 .calendar-page {
     position: fixed !important;
     inset: 0 !important;
@@ -12794,7 +12645,6 @@ body:has(#quests-panel.show) .sidebar-content {
     padding: 18px 22px 24px;
 }
 
-/* The widget is only the floating button wrapper. The window owns the glass. */
 #ai-chat-widget {
     overflow: visible !important;
     background: none !important;
@@ -12806,9 +12656,6 @@ body:has(#quests-panel.show) .sidebar-content {
 #ai-chat-widget.ai-chat-fullscreen { z-index: 20050 !important; }
 .crate-spin-overlay { z-index: 20030 !important; }
 
-/* --------------------------------------------------------------------------
-   2. TODO DRAWER — fix click-through (overlay blocking)
-   -------------------------------------------------------------------------- */
 .todo-drawer {
     height: min(720px, calc(100vh - 48px)) !important;
     min-height: 0 !important;
@@ -12834,9 +12681,6 @@ body:has(#quests-panel.show) .sidebar-content {
     .todo-stats-row { grid-template-columns: repeat(2, 1fr); }
 }
 
-/* --------------------------------------------------------------------------
-   3. SETTINGS PANEL — more inner padding (gap from border)
-   -------------------------------------------------------------------------- */
 .app-settings-panel {
     width: min(820px, calc(100vw - 48px)) !important;
     max-width: calc(100vw - 48px) !important;
@@ -12896,9 +12740,6 @@ body:has(#quests-panel.show) .sidebar-content {
 .app-settings-panel .modal-body { padding: 24px 32px 32px !important; }
 .app-settings-panel .modal-footer { padding: 16px 28px 20px !important; }
 
-/* --------------------------------------------------------------------------
-   4. CALENDAR HEADER — ensure emoji/icon visible, not covered
-   -------------------------------------------------------------------------- */
 .calendar-page-header {
     position: relative !important;
     z-index: 10 !important;
@@ -12930,9 +12771,6 @@ body:has(#quests-panel.show) .sidebar-content {
     z-index: 5 !important;
 }
 
-/* --------------------------------------------------------------------------
-   5. CRATES HEADER — same protection
-   -------------------------------------------------------------------------- */
 .crates-page-header {
     position: relative !important;
     z-index: 10 !important;
@@ -12942,9 +12780,6 @@ body:has(#quests-panel.show) .sidebar-content {
     z-index: 5 !important;
 }
 
-/* --------------------------------------------------------------------------
-   6. QUESTS PANEL — ensure clickable (was working but safeguard)
-   -------------------------------------------------------------------------- */
 .quests-panel {
     z-index: 20010 !important;
     pointer-events: auto !important;
@@ -12957,26 +12792,18 @@ body:has(#quests-panel.show) .sidebar-content {
     pointer-events: none !important;
 }
 
-/* --------------------------------------------------------------------------
-   7. AI CHAT — ensure clickable
-   -------------------------------------------------------------------------- */
 #ai-chat-widget {
     pointer-events: auto !important;
 }
 #ai-chat-widget * {
     pointer-events: auto !important;
 }
-/* A closed chat window must not swallow clicks meant for the controls it
-   overlaps (quests FAB, voice FAB). pointer-events is inherited, so the
-   hidden state has to be forced onto the children as well. */
+
 #ai-chat-window.chat-hidden,
 #ai-chat-window.chat-hidden * {
     pointer-events: none !important;
 }
 
-/* Floating control row (bottom-left). The chat window opens upwards from
-   the toggle, so the other buttons live BESIDE the AI button in one row
-   instead of stacked on top of it. */
 #ai-chat-widget {
     z-index: 10000;
     left: 25px !important;
@@ -12986,8 +12813,6 @@ body:has(#quests-panel.show) .sidebar-content {
 .voice-fab { left: 149px !important; bottom: 25px !important; }
 .day-echo-fab { left: 211px !important; bottom: 25px !important; }
 
-/* A hovered control may grow, but it must never swallow a neighbour's
-   clicks or paint over a bigger element. */
 .quests-fab:hover,
 .voice-fab:hover,
 .day-echo-fab:hover,
@@ -13003,9 +12828,6 @@ body:has(#quests-panel.show) .sidebar-content {
     transform: scale(1.08) !important;
 }
 
-/* --------------------------------------------------------------------------
-   8. GENERAL — no pseudo-element blocking clicks on interactive elements
-   -------------------------------------------------------------------------- */
 button::before,
 button::after,
 a::before,
@@ -13019,9 +12841,6 @@ select::after,
     pointer-events: none !important;
 }
 
-/* --------------------------------------------------------------------------
-   9. REDUCED MOTION
-   -------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
     .crates-page,
     .boosters-page,
@@ -13034,17 +12853,6 @@ select::after,
     }
 }
 
-/* ==========================================================================
-   MOMENTO — FINAL REPAIR LAYER
-   --------------------------------------------------------------------------
-   Full-screen calendar, one-scroll crates page, 24-hour event timeline,
-   visible menu icons, floating control row and a futuristic sign-in screen.
-   This layer only ADDS to the rules above; it never contradicts them.
-   ========================================================================== */
-
-/* --------------------------------------------------------------------------
-   1. FULL-SCREEN CALENDAR
-   -------------------------------------------------------------------------- */
 .calendar-page {
     --fx-cal-hours: 24;
     --fx-cal-label-w: 140px;
@@ -13062,9 +12870,7 @@ select::after,
     height: auto !important;
     display: grid !important;
     grid-template-columns: minmax(320px, 380px) minmax(0, 1fr) !important;
-    /* One row that stretches to the full height of the page: without this the
-       implicit row is content-sized and the day timeline only uses ~40% of
-       the screen, leaving a big dead area under it. */
+    
     grid-template-rows: minmax(0, 1fr) !important;
     align-content: stretch !important;
     align-items: stretch !important;
@@ -13090,12 +12896,8 @@ select::after,
     overflow: auto !important;
 }
 
-/* --------------------------------------------------------------------------
-   2. EVENT-DAY TIMELINE — FULL 24 HOURS, PERFECTLY ALIGNED
-   -------------------------------------------------------------------------- */
 .cal-gantt-inner { min-width: 900px !important; }
-/* Every hour number sits ON its line, so a block really runs from the line
-   at 09 to the line at 10. */
+
 .cal-gantt-hours span {
     font-size: 0.62rem !important;
     padding: 8px 0 !important;
@@ -13111,8 +12913,7 @@ select::after,
     transform: translateX(-50%);
     font-weight: 700;
 }
-/* The hour lines are real elements, positioned in % of the track, so they
-   line up exactly with the numbers above them. */
+
 .cal-gantt-line {
     position: absolute;
     top: 0;
@@ -13135,9 +12936,9 @@ select::after,
             rgba(var(--fx-primary-rgb), 0.12) calc(100% / var(--fx-cal-hours, 24))
         ) !important;
 }
-/* No time text inside the bar - the position already says it. */
+
 .cal-gantt-bar span { display: none !important; }
-/* The "today" glow stays as an outline even when the day is selected. */
+
 .cal-day.today.selected {
     border-color: rgba(var(--fx-tertiary-rgb), 0.9) !important;
     box-shadow:
@@ -13146,9 +12947,6 @@ select::after,
         0 9px 24px rgba(var(--fx-secondary-rgb), 0.38) !important;
 }
 
-/* --------------------------------------------------------------------------
-   3. CRATES — ONE SCROLLABLE PAGE (no second scrollbar, nothing clipped)
-   -------------------------------------------------------------------------- */
 .crates-page .crates-page-body {
     flex: 1 1 auto !important;
     min-height: 0 !important;
@@ -13174,9 +12972,6 @@ select::after,
     margin-bottom: 6px !important;
 }
 
-/* --------------------------------------------------------------------------
-   4. CRATE SPIN / CLAIM OVERLAY — full-viewport layer, sized panel
-   -------------------------------------------------------------------------- */
 #crate-spin-overlay {
     position: fixed !important;
     inset: 0 !important;
@@ -13202,11 +12997,8 @@ select::after,
     border-radius: 22px !important;
     box-sizing: border-box !important;
 }
-#crate-spin-overlay .crate-reel-window--big { height: 160px !important; }
+#crate-spin-overlay .crate-reel-window__big { height: 160px !important; }
 
-/* --------------------------------------------------------------------------
-   5. ICON / EMOJI VISIBILITY INSIDE MENUS
-   -------------------------------------------------------------------------- */
 .fx-emoji {
     -webkit-text-fill-color: currentColor !important;
     color: var(--fx-icon-color, var(--text-color, #ece8ff)) !important;
@@ -13219,9 +13011,6 @@ select::after,
     box-decoration-break: clone;
 }
 
-/* --------------------------------------------------------------------------
-   6. SIGN-IN SCREEN — same custom look as the rest of the app
-   -------------------------------------------------------------------------- */
 .auth-screen {
     background:
         radial-gradient(900px 520px at 18% 8%, rgba(var(--fx-primary-rgb), 0.30), transparent 70%),
@@ -13334,10 +13123,6 @@ select::after,
 }
 .auth-hint { color: var(--muted-color) !important; }
 
-/* --------------------------------------------------------------------------
-   8. CUSTOM DROPDOWNS — the native <select> popup is OS-drawn and cannot be
-   styled, so every select is upgraded to a custom trigger + popup list.
-   -------------------------------------------------------------------------- */
 .fx-select {
     position: relative;
     display: block;
@@ -13424,7 +13209,6 @@ select::after,
     transform: rotate(180deg);
 }
 
-/* The popup itself: a floating glass panel with its own shape. */
 .fx-select-menu {
     position: fixed;
     z-index: 20200;
@@ -13512,7 +13296,6 @@ select::after,
     text-align: center;
 }
 
-/* The little "?" next to the AI-memory switch. */
 .app-settings-help {
     display: inline-grid;
     place-items: center;
@@ -13548,7 +13331,7 @@ select::after,
     margin: 0;
     flex: 1 1 180px;
 }
-.app-settings-btn--ghost {
+.app-settings-btn__ghost {
     background: rgba(var(--fx-primary-rgb), 0.12) !important;
     border: 1px solid rgba(var(--fx-primary-rgb), 0.32) !important;
     color: var(--fx-highlight, #c4b5fd) !important;
@@ -13559,7 +13342,7 @@ select::after,
     cursor: pointer;
     transition: background 0.2s var(--fx-ease), box-shadow 0.2s var(--fx-ease), transform 0.15s var(--fx-ease);
 }
-.app-settings-btn--ghost:hover {
+.app-settings-btn__ghost:hover {
     background: rgba(var(--fx-primary-rgb), 0.26) !important;
     box-shadow: 0 0 18px rgba(var(--fx-primary-rgb), 0.35);
     transform: translateY(-1px);
@@ -13571,8 +13354,6 @@ select::after,
     border-radius: 999px;
 }
 
-/* The old native select styling is not needed any more, but keep the
-   controls themselves invisible so nothing flashes before the upgrade. */
 select {
     -webkit-appearance: none !important;
     appearance: none !important;
@@ -13624,7 +13405,7 @@ select option:checked {
     color: #ffffff !important;
     font-weight: 700;
 }
-/* Range inputs (volume, sliders) get the same accent as the dropdowns. */
+
 input[type="range"] {
     accent-color: var(--fx-primary) !important;
     height: 4px !important;
@@ -13636,3 +13417,33 @@ input[type="range"]::-webkit-slider-thumb {
     box-shadow: 0 0 12px rgba(var(--fx-primary-rgb), 0.6) !important;
     cursor: pointer;
 }
+
+#music-page .fx-card .music-search-results,
+#music-page .fx-card .music-track-list {
+    max-height: 220px !important;
+    overflow-y: auto !important;
+    overscroll-behavior: contain;
+    padding-right: 4px;
+}
+.music-collapse-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    padding: 0;
+    width: 30px;
+    height: 30px;
+    flex: 0 0 auto;
+    border: 1px solid var(--fx-line);
+    border-radius: 10px;
+    background: var(--fx-glass-2);
+    color: var(--muted-color, #9a96b0);
+    cursor: pointer;
+    font-size: 0.9rem;
+    line-height: 1;
+    transition: transform 0.2s var(--fx-ease), background 0.2s var(--fx-ease);
+}
+.music-collapse-btn:hover { background: rgba(var(--fx-primary-rgb), 0.12); }
+.fx-card.is-collapsed .music-collapse-btn { transform: rotate(-90deg); }
+.fx-card.is-collapsed .music-card-body { display: none; }
+.fx-card.is-collapsed .fx-card-head { margin-bottom: 0; }

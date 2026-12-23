@@ -1333,8 +1333,6 @@ const AI_DATABASE = {
             keywords: ["help","what can you do","commands","options","what do you do","capabilities"],
             patterns: [/(?:help|what can you do|commands?|options?|capabilities)/i],
             handler: () => {
-                /* The full list comes from the shared catalogue, so it can
-                   never drift away from what the assistant can really do. */
                 if (typeof buildFullHelp === "function") return buildFullHelp();
                 return "Here's what I can do:\n\n" +
                 "🗓️ **Generate:** \"generate study week\" / \"build me a fitness week\"\n" +
@@ -1537,7 +1535,6 @@ function appendMessage(msg, className) {
             if (!/thinking/.test(String(className))) appendPreviewChat(msg, who);
         }
     } catch (e) {}
-    /* Remember the conversation for the AI (opt-in, wiped when the tab closes). */
     try {
         if (!/thinking/.test(String(className)) && typeof pushAiContext === "function") {
             const isUser = /user/i.test(String(className));
@@ -3255,14 +3252,11 @@ async function callPersonalChatbot(userText) {
     if (!settings.usePersonalForChat || !settings.personalApiKey || !settings.personalApiUrl) return null;
     const overview = (typeof getEffectiveSystemPrompt === "function") ? getEffectiveSystemPrompt() : `You are Momento's in-app assistant.`;
     try {
-        /* The remembered conversation goes in with the system prompt, so every
-           answer can take the earlier messages into account. */
         let ctx = [];
         try {
             ctx = (typeof getAiContextForRequest === "function") ? getAiContextForRequest() : [];
         } catch (e) {}
         ctx = (ctx || []).filter(m => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string");
-        /* The current message was already appended to the chat - do not send it twice. */
         if (ctx.length && ctx[ctx.length - 1].role === "user" &&
             String(ctx[ctx.length - 1].content || "").trim() === String(userText || "").trim()) {
             ctx = ctx.slice(0, -1);
@@ -3350,8 +3344,6 @@ function processNLPIntent(rawInput) {
     }
 
     const runLocal = () => {
-        /* With the memory enabled, "delete it" can refer back to what was
-           discussed earlier in this chat. */
         let effective = input;
         try {
             if (typeof resolveAiContextReference === "function") {

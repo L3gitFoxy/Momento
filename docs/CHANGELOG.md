@@ -1,5 +1,27 @@
 # Momento Changelog
 
+# Momento v10.2.0
+
+### For you
+* **Focus timer lengths** — click the timer to pick **17 / 3** (Quick sprint), **25 / 5** (Classic) or **50 / 10** (Deep work). The two extra modes unlock through the rank rewards
+* **Fixed the Focus+ rank reward** — it promised extra timer lengths but never actually did anything
+* **Ten new multi-hue themes** — Vaporwave, Cyberpunk, Solar, Lagoon, Molten, Borealis, Inferno, Arctic, Solstice and Prism. Each carries its own four-colour palette instead of being another shade of one colour
+* **Themes can now define their own extra hues**, so the futuristic UI really uses multiple colours instead of hue rotations of one
+* **New Celestial rank tier** (10 levels) so the best themes have a home — levels 1 to 50 keep their old numbers
+* Better themes now unlock at higher tiers
+* Bug fixes and stability improvements
+
+# Momento v10.1.1
+
+### For you
+* **Repeat button in Your library** — the local track list loops back to the first track instead of stopping at the end
+* **Focus timer no longer jumps into a break after a long absence** — a session that ran out while you were away now ends cleanly instead of silently flipping phase
+* **Quest tracker is now truly all-time** — quests that run out without being claimed count as *missed* instead of vanishing, and new quests are no longer handed out multiple times a day or in the middle of a week
+* **Focus stats fixed** — a day with 0 minutes now shows no bar at all, instead of looking half as tall as a 30-minute day
+* **AI system prompt fixed** — "Reset to default" now really gives you the default, and the prompt explains how the app is laid out (time blocks live in the week planner, the calendar is for events, and so on)
+* **Weekly review remade** — it now covers the last 7 days ending today, leaves out days that have not happened yet, can show **several best and several worst days**, and no longer compares against older weeks
+* Bug fixes and stability improvements
+
 # Momento v10.1.0
 
 ### For you
@@ -58,8 +80,7 @@
 * Single-instance app
 * Theme polish across settings, FABs, footer, update card
 
----
-
+***
 ## v9.4.0
 * Today Mode, recovery plan, quests, single-instance, theme polish
 
