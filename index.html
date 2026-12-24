@@ -521,6 +521,7 @@
                         <input type="file" id="local-audio-input" accept="audio/*" multiple hidden onchange="loadLocalTracks(event)">
                         <button type="button" class="btn-info" onclick="document.getElementById('local-audio-input').click()">+ Add files</button>
                         <button type="button" id="local-repeat-btn" class="btn-info" onclick="toggleLocalRepeat()" title="Loop the library: when the last track ends, start again from the first" aria-pressed="false">🔁 Repeat: off</button>
+                        <button type="button" id="local-shuffle-btn" class="btn-info" onclick="toggleLocalShuffle()" title="Play the library in a random order" aria-pressed="false">🔀 Shuffle: off</button>
                     </div>
                     <ul id="local-track-list" class="music-track-list">
                         <li class="music-track-label">No tracks yet, add some files</li>

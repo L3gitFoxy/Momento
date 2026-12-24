@@ -12,10 +12,12 @@ use std::{
 };
 use tauri::{
     menu::{Menu, MenuItem},
+    Emitter,
     tray::{TrayIconBuilder, TrayIconEvent},
     App, AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const TRAY_ID: &str = "momento-tray";
 
@@ -180,19 +182,96 @@ fn apply_startup_prefs(app: AppHandle, prefs: Value) {
     }
 }
 
-#[tauri::command]
-fn check_for_updates() -> Value {
-    json!({ "ok": false, "error": "Automatic updates are not set up in this build yet" })
+struct Pending {
+    update: Mutex<Option<Update>>,
+    bytes: Mutex<Option<Vec<u8>>>,
+}
+
+fn emit(app: &AppHandle, payload: Value) {
+    let _ = app.emit("momento-update-status", payload);
+}
+
+async fn check_impl(app: &AppHandle) -> Value {
+    if cfg!(debug_assertions) {
+        return json!({ "ok": false, "reason": "dev-or-missing" });
+    }
+    emit(app, json!({ "status": "checking" }));
+    let updater = match app.updater() {
+        Ok(u) => u,
+        Err(e) => return json!({ "ok": false, "reason": e.to_string() }),
+    };
+    match updater.check().await {
+        Ok(Some(update)) => {
+            let version = update.version.clone();
+            *app.state::<Pending>().update.lock().unwrap() = Some(update);
+            emit(app, json!({ "status": "available", "version": version }));
+            json!({ "ok": true, "available": true, "version": version })
+        }
+        Ok(None) => {
+            emit(app, json!({ "status": "none" }));
+            json!({ "ok": true, "available": false })
+        }
+        Err(e) => json!({ "ok": false, "reason": e.to_string() }),
+    }
 }
 
 #[tauri::command]
-fn download_update() -> Value {
-    json!({ "ok": false, "error": "Automatic updates are not set up in this build yet" })
+async fn check_for_updates(app: AppHandle) -> Value {
+    check_impl(&app).await
 }
 
 #[tauri::command]
-fn quit_and_install_update() -> bool {
-    false
+async fn download_update(app: AppHandle) -> Value {
+    let update = app.state::<Pending>().update.lock().unwrap().take();
+    let Some(update) = update else {
+        return json!({ "ok": false, "reason": "no update waiting" });
+    };
+    let version = update.version.clone();
+    let mut transferred: u64 = 0;
+    let progress_app = app.clone();
+    let result = update
+        .download(
+            |chunk, total| {
+                transferred += chunk as u64;
+                let percent = total
+                    .map(|t| transferred as f64 / t as f64 * 100.0)
+                    .unwrap_or(0.0);
+                emit(
+                    &progress_app,
+                    json!({ "status": "downloading", "percent": percent, "transferred": transferred, "total": total }),
+                );
+            },
+            || {},
+        )
+        .await;
+    match result {
+        Ok(bytes) => {
+            *app.state::<Pending>().bytes.lock().unwrap() = Some(bytes);
+            *app.state::<Pending>().update.lock().unwrap() = Some(update);
+            emit(&app, json!({ "status": "ready", "version": version }));
+            json!({ "ok": true })
+        }
+        Err(e) => {
+            emit(&app, json!({ "status": "none" }));
+            json!({ "ok": false, "error": e.to_string() })
+        }
+    }
+}
+
+#[tauri::command]
+fn quit_and_install_update(app: AppHandle) -> bool {
+    let update = app.state::<Pending>().update.lock().unwrap().take();
+    let bytes = app.state::<Pending>().bytes.lock().unwrap().take();
+    match (update, bytes) {
+        (Some(update), Some(bytes)) => {
+            if let Err(e) = update.install(bytes) {
+                eprintln!("[Momento] update install failed: {e}");
+                return false;
+            }
+            app.restart()
+        }
+        _ => false,
+    }
 }
 
 #[tauri::command]
@@ -441,6 +520,11 @@ fn main() {
             show_main(app);
         }))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Pending {
+            update: Mutex::new(None),
+            bytes: Mutex::new(None),
+        })
         .manage(Sidecar(Mutex::new(None)))
         .manage(Settings {
             run_in_background: AtomicBool::new(false),
@@ -477,6 +561,11 @@ fn main() {
             start_sidecar(&app.state::<Sidecar>());
             create_main_window(app)?;
             build_tray(app)?;
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                let _ = tauri::async_runtime::block_on(check_impl(&handle));
+            });
             Ok(())
         })
         .build(tauri::generate_context!())

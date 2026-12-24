@@ -82,13 +82,16 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          includeUpdaterJson: true
           tagName: ${{ github.ref_name }}
           releaseName: "Momento v${{ steps.ver.outputs.version }}"
           releaseBody: "See the release notes."
           releaseDraft: false
           prerelease: false
-          args: --bundles nsis
+          args: --bundles nsis --config src-tauri/tauri.release.conf.json
 
       - name: Attach release notes
         shell: bash

@@ -19,7 +19,13 @@
     downloadUpdate: () => safe(invoke("download_update"), { ok: false }),
     clearUpdateCache: () => safe(invoke("clear_update_cache"), false),
     getAppVersion: () => safe(invoke("get_app_version"), null),
-    onUpdateStatus: () => () => {},
+    onUpdateStatus: (handler) => {
+      let unlisten = null;
+      window.__TAURI__.event.listen("momento-update-status", (e) => {
+        try { handler(e.payload); } catch (err) {}
+      }).then((fn) => { unlisten = fn; }).catch(() => {});
+      return () => { if (unlisten) unlisten(); };
+    },
     createBackup: (payload) => safe(invoke("backup_create", { payload: payload || {} }), { ok: false, error: "Backup failed" }),
     listBackups: (payload) => safe(invoke("backup_list", { payload: payload || {} }), { ok: false, items: [] }),
     restoreBackup: (payload) => safe(invoke("backup_restore", { payload: payload || {} }), { ok: false, error: "Restore failed" }),

@@ -7672,6 +7672,48 @@ let _localPlaying = false;
 
 let _localRepeat = false;
 
+let _localShuffle = false;
+let _localShuffleQueue = [];
+
+function toggleLocalShuffle() {
+    _localShuffle = !_localShuffle;
+    _localShuffleQueue = [];
+    updateLocalShuffleButton();
+    try { showToast(_localShuffle ? "🔀 Shuffle on" : "Shuffle off", "info"); } catch (e) {}
+}
+
+function updateLocalShuffleButton() {
+    try {
+        const btn = document.getElementById("local-shuffle-btn");
+        if (!btn) return;
+        btn.textContent = _localShuffle ? "🔀 Shuffle: on" : "🔀 Shuffle: off";
+        btn.setAttribute("aria-pressed", _localShuffle ? "true" : "false");
+        btn.classList.toggle("is-on", _localShuffle);
+    } catch (e) {}
+}
+
+/* Index of the track to play after the current one, or null to stop. */
+function nextLocalIndex() {
+    const n = _localTracks.length;
+    if (!n) return null;
+    if (_localShuffle) {
+        if (!_localShuffleQueue.length) {
+            if (!_localRepeat && _localShuffleQueue.length === 0 && _localShuffleCycleDone) return null;
+            _localShuffleQueue = [];
+            for (let i = 0; i < n; i++) if (i !== _localIndex) _localShuffleQueue.push(i);
+            for (let i = _localShuffleQueue.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [_localShuffleQueue[i], _localShuffleQueue[j]] = [_localShuffleQueue[j], _localShuffleQueue[i]];
+            }
+            _localShuffleCycleDone = !_localRepeat;
+        }
+        return _localShuffleQueue.length ? _localShuffleQueue.shift() : null;
+    }
+    if (_localIndex < n - 1) return _localIndex + 1;
+    return _localRepeat ? 0 : null;
+}
+let _localShuffleCycleDone = false;
+
 function toggleLocalRepeat() {
     _localRepeat = !_localRepeat;
     updateLocalRepeatButton();
@@ -8556,12 +8598,10 @@ function playLocalByIndex(i) {
         showToast("Couldn't play that file", "warn");
     });
     audio.onended = () => {
-        if (_localRepeat && _localTracks.length) {
-            playLocalByIndex(0);
-            return;
-        }
-        if (_localIndex < _localTracks.length - 1) playLocalByIndex(_localIndex + 1);
-        else {
+        const next = nextLocalIndex();
+        if (next !== null) {
+            playLocalByIndex(next);
+        } else {
             _localPlaying = false;
             updateNpPlayBtn();
             renderLocalTrackList();
@@ -9289,11 +9329,27 @@ function syncFocusAfterWake() {
             }
             return;
         }
+        if (!_focusIsBreak && _focusSecondsLeft > 0) accountFocusMinutes(_focusSecondsLeft);
         advanceFocusPhase();
         return;
     }
+    const prevLeft = _focusSecondsLeft;
     _focusSecondsLeft = left;
+    if (!_focusIsBreak && prevLeft > left) accountFocusMinutes(prevLeft - left);
     updateFocusTimerDisplay();
+}
+
+/* Adds focused seconds to the focus quest and the focus log, one minute at a
+   time. Called from the running timer, so progress doesn't wait for a pause. */
+function accountFocusMinutes(elapsedSec) {
+    _focusQuestTick = (_focusQuestTick || 0) + elapsedSec;
+    while (_focusQuestTick >= 60) {
+        _focusQuestTick -= 60;
+        try { if (typeof trackQuestProgress === "function") trackQuestProgress("focus", 1); } catch (e) {}
+        try { logFocusMinute(); } catch (e) {}
+        try { renderFocusStats(); } catch (e) {}
+        try { saveData(); } catch (e) {}
+    }
 }
 
 function ensureFocusTicker() {
