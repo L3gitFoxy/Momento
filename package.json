@@ -8,7 +8,8 @@
     "build:win": "npm run build:server && tauri build --bundles nsis",
     "release": "node scripts/prepare-release-notes.js && npm run build:server && tauri build --bundles nsis",
     "prepare-release-notes": "node scripts/prepare-release-notes.js",
-    "build:server": "pkg server/server.js --targets node20-win-x64 --output src-tauri/binaries/momento-server-x86_64-pc-windows-msvc.exe"
+    "build:server": "pkg server/server.js --targets node20-win-x64 --output src-tauri/binaries/momento-server-x86_64-pc-windows-msvc.exe",
+    "tauri": "tauri"
   },
   "author": "Momento",
   "license": "MIT",
