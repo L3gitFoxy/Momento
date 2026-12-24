@@ -82,11 +82,16 @@ fn allow_in_app(url: &tauri::Url) -> bool {
     }
     let host = url.host_str().unwrap_or("");
     let is_local = host == "tauri.localhost" || host == "localhost" || host == "127.0.0.1";
-    let is_auth = host.ends_with("supabase.co") || host == "accounts.google.com" || host.ends_with("google.com");
+    let is_auth = host.ends_with("supabase.co")
+        || host.ends_with("google.com")
+        || host.ends_with("discord.com")
+        || host.ends_with("discordapp.com");
     if is_local || is_auth {
         return true;
     }
-    let _ = std::process::Command::new("explorer").arg(url.as_str()).spawn();
+    let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url.as_str()])
+        .spawn();
     false
 }
 

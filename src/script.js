@@ -14315,14 +14315,15 @@ function isAppRendered() {
     } catch (e) { return false; }
 }
 
-function whenAppReady(cb, timeoutMs) {
-    const deadline = Date.now() + (timeoutMs || 10000);
+/* Runs cb only once the main screen is actually showing. There is no timeout:
+   firing on a timer used to open the tutorial over the sign-in page. */
+function whenAppReady(cb) {
     const tick = function () {
-        if (isAppRendered() || Date.now() > deadline) {
+        if (isAppRendered()) {
             try { cb(); } catch (e) { console.warn("tutorial start failed", e); }
             return;
         }
-        setTimeout(tick, 120);
+        setTimeout(tick, 200);
     };
     tick();
 }
