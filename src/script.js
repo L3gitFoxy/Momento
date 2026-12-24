@@ -1874,7 +1874,7 @@ function finishAuth() {
     try {
         const cfg = _deviceConfig || DEFAULT_DEVICE_CONFIG;
         const needCl = String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION);
-        if (needCl && typeof currentUser !== "undefined" && currentUser) {
+        if (needCl) {
             openChangelog();
         }
     } catch (e) {}
@@ -12129,7 +12129,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "10.2.0";
+const CHANGELOG_VERSION = "10.3.0";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -12410,6 +12410,21 @@ const CHANGELOG_9_4_2 = [
     "Deleting a completed block only revokes its XP when the block is from today",
     "Delete toast now shows the actual XP revoked instead of 0",
     "XP is recorded with the day it was earned, so revocation uses the real calendar date"
+];
+
+const CHANGELOG_10_3_0 = [
+    "Momento is now a Tauri app: a lighter Windows installer, built on a Rust shell instead of Electron",
+    "The local server runs as a bundled sidecar, so accounts, cloud sync, music, the AI planner and offline sync all work as before",
+    "Tray icon, run in background, open at login and single-instance support rebuilt for Tauri",
+    "Backups (create, restore and delete) work in the desktop app, in the same folder and file format as before",
+    "Auto-updates are paused in this release while the Tauri updater is set up; check GitHub for new versions",
+    "Block focus sessions use the time left in the block, then end with a break (2 minutes for short blocks, 5 for longer)",
+    "Gap-filling: suggested blocks for free time today, drawn from your usual tasks and fitted around calendar events",
+    "Week Review insights: blocks completed against last week, time per category, and your most productive hours",
+    "Cloud sync no longer stalls or resets data; saves time out cleanly and retry",
+    "Quests: the daily roll can't get stuck empty, Show up counts, quest stats show every type you have seen, and claims pay the XP the card shows",
+    "The changelog now shows after an update for guests as well as signed-in accounts",
+    "Bug fixes and stability improvements"
 ];
 
 const CHANGELOG_10_2_0 = [
@@ -12914,7 +12929,7 @@ async function closeTutorial(completed) {
     try {
         const cfg = _deviceConfig || {};
         const isSignedIn = typeof currentUser !== "undefined" && currentUser;
-        if (isSignedIn && String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION)) {
+        if (String(cfg.changelogVersionShown || "") !== String(CHANGELOG_VERSION)) {
             openChangelog();
         } else {
             setTimeout(() => { try { maybeShowPersonalization(); } catch (e) {} }, 400);
@@ -12930,6 +12945,7 @@ function openChangelog() {
     if (title) title.textContent = "Momento " + CHANGELOG_VERSION;
     if (body) {
         const cl = [
+            typeof CHANGELOG_10_3_0 !== "undefined" ? CHANGELOG_10_3_0 : null,
             typeof CHANGELOG_10_2_0 !== "undefined" ? CHANGELOG_10_2_0 : null,
             typeof CHANGELOG_10_1_1 !== "undefined" ? CHANGELOG_10_1_1 : null,
             typeof CHANGELOG_10_1_0 !== "undefined" ? CHANGELOG_10_1_0 : null,
@@ -14653,7 +14669,7 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    var FALLBACK = "10.2.0";
+    var FALLBACK = "10.3.0";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");
@@ -15967,19 +15983,27 @@ function ensureQuestStats() {
 
 function questTypeStats() {
     const stats = ensureQuestStats();
+    const quests = data.quests || {};
+    const active = [].concat(quests.daily || [], quests.weekly || []).filter(Boolean);
     return QUEST_TYPES.map((t) => {
         const s = stats[t.id] || { offered: 0, claimed: 0, missed: 0 };
-        const rate = s.offered > 0 ? s.claimed / s.offered : 0;
+        const claimed = Number(s.claimed) || 0;
+        const missed = Number(s.missed) || 0;
+        /* A quest that is on the list, or was claimed, counts as offered even if
+           the roll that handed it out was never counted. */
+        const activeCount = active.filter((q) => q.type === t.id).length;
+        const offered = Math.max(Number(s.offered) || 0, claimed, activeCount);
+        const rate = offered > 0 ? claimed / offered : 0;
         return {
             id: t.id,
             label: t.label,
             icon: t.icon,
             color: t.color,
-            offered: s.offered,
-            claimed: s.claimed,
-            missed: s.missed,
+            offered: offered,
+            claimed: claimed,
+            missed: missed,
             rate: Math.max(0, Math.min(1, rate)),
-            seen: s.offered > 0
+            seen: offered > 0 || missed > 0
         };
     });
 }
@@ -16278,11 +16302,6 @@ function claimQuest(id) {
             if (!stats[q.type]) stats[q.type] = { offered: 0, claimed: 0, missed: 0 };
             stats[q.type].claimed = (Number(stats[q.type].claimed) || 0) + 1;
         }
-    } catch (e) {}
-    try {
-        const live = questXpReward(q.kind === "weekly" ? "weekly" : "daily", q.difficulty || 1);
-        xp = Math.max(xp, live);
-        q.xp = xp;
     } catch (e) {}
     data.xp = (data.xp || 0) + xp;
     if (keyReward > 0) {

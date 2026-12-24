@@ -25,8 +25,8 @@
         "m-f",
         "mon/fri",
         "monday/friday",
-        "mon–fri",
-        "monday–friday"
+        "mon\u2013fri",
+        "monday\u2013friday"
       ]
     },
     {
@@ -48,8 +48,8 @@
         "mon thru sat",
         "mon through sat",
         "mon/sat",
-        "mon–sat",
-        "monday–saturday",
+        "mon\u2013sat",
+        "monday\u2013saturday",
         "all days except sunday",
         "every day except sunday",
         "everyday except sunday",

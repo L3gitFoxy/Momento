@@ -2,3 +2,8 @@ node_modules/
 dist/
 music-server/momento-profile.json
 music-server/.env
+
+src-tauri/target/
+src-tauri/gen/
+dist/
+src-tauri/binaries/
