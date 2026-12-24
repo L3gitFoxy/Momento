@@ -13,7 +13,7 @@ use std::{
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{TrayIconBuilder, TrayIconEvent},
-    App, AppHandle, Manager, RunEvent, WindowEvent,
+    App, AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
@@ -71,6 +71,34 @@ fn start_sidecar(state: &Sidecar) {
         Ok(child) => *state.0.lock().unwrap() = Some(child),
         Err(e) => eprintln!("[Momento] could not start the server: {e}"),
     }
+}
+
+/// Keeps the app's own pages and the sign-in pages inside the window. Any other
+/// link (the website, GitHub, and so on) opens in the default browser instead.
+fn allow_in_app(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" | "about" | "data" | "blob" => return true,
+        _ => {}
+    }
+    let host = url.host_str().unwrap_or("");
+    let is_local = host == "tauri.localhost" || host == "localhost" || host == "127.0.0.1";
+    let is_auth = host.ends_with("supabase.co") || host == "accounts.google.com" || host.ends_with("google.com");
+    if is_local || is_auth {
+        return true;
+    }
+    let _ = std::process::Command::new("explorer").arg(url.as_str()).spawn();
+    false
+}
+
+fn create_main_window(app: &App) -> tauri::Result<()> {
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+        .title("Momento")
+        .inner_size(1280.0, 860.0)
+        .min_inner_size(900.0, 640.0)
+        .resizable(true)
+        .on_navigation(|url| allow_in_app(url))
+        .build()?;
+    Ok(())
 }
 
 fn build_tray(app: &App) -> tauri::Result<()> {
@@ -442,6 +470,7 @@ fn main() {
         })
         .setup(|app| {
             start_sidecar(&app.state::<Sidecar>());
+            create_main_window(app)?;
             build_tray(app)?;
             Ok(())
         })

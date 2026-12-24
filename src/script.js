@@ -12129,7 +12129,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "10.3.0";
+const CHANGELOG_VERSION = "10.3.1";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -12410,6 +12410,12 @@ const CHANGELOG_9_4_2 = [
     "Deleting a completed block only revokes its XP when the block is from today",
     "Delete toast now shows the actual XP revoked instead of 0",
     "XP is recorded with the day it was earned, so revocation uses the real calendar date"
+];
+
+const CHANGELOG_10_3_1 = [
+    "Google and other sign-ins stay inside the Momento window and return you signed in, instead of landing on the website",
+    "Links to the website, GitHub and other pages open in your browser",
+    "Bug fixes and stability improvements"
 ];
 
 const CHANGELOG_10_3_0 = [
@@ -12945,6 +12951,7 @@ function openChangelog() {
     if (title) title.textContent = "Momento " + CHANGELOG_VERSION;
     if (body) {
         const cl = [
+            typeof CHANGELOG_10_3_1 !== "undefined" ? CHANGELOG_10_3_1 : null,
             typeof CHANGELOG_10_3_0 !== "undefined" ? CHANGELOG_10_3_0 : null,
             typeof CHANGELOG_10_2_0 !== "undefined" ? CHANGELOG_10_2_0 : null,
             typeof CHANGELOG_10_1_1 !== "undefined" ? CHANGELOG_10_1_1 : null,
@@ -14669,7 +14676,7 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    var FALLBACK = "10.3.0";
+    var FALLBACK = "10.3.1";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");
