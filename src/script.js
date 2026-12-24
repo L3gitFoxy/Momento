@@ -12185,7 +12185,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "10.3.1";
+const CHANGELOG_VERSION = "10.3.2";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -14733,7 +14733,7 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    var FALLBACK = "10.3.1";
+    var FALLBACK = "10.3.2";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");
