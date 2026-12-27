@@ -34,15 +34,15 @@ Then run these steps in the project folder:
 
 1. Install the packages:
 
-   npm install
+   `npm install`
 
 2. Build the bundled account server. This creates `src-tauri\binaries\momento-server-x86_64-pc-windows-msvc.exe`:
 
-   npm run build:server
+   `npm run build:server`
 
 3. Start the app in development mode:
 
-   npm start
+   `npm start`
 
 No signing key is needed for any of these steps.
 
@@ -50,7 +50,7 @@ No signing key is needed for any of these steps.
 
 Run:
 
-npm run build:win
+`npm run build:win`
 
 The installer is written to `src-tauri\target\release\bundle\nsis\`.
 
@@ -69,47 +69,11 @@ The installer is written to `src-tauri\target\release\bundle\nsis\`.
 | `docs/CHANGELOG.md` | Full version history |
 | `.github/workflows/release.yml` | Builds and publishes releases |
 
-## Accounts and sync
-
-Local accounts are stored in `C:\Momento\users.json`. Cloud sync uses Supabase.
-
-For Google or Discord sign-in in the desktop app, add these two addresses to **Authentication → URL Configuration → Redirect URLs** in your Supabase project:
-
-http://tauri.localhost/**
-https://tauri.localhost/**
-
-Without them, sign-in returns to the wrong page.
 
 ## Backups
 
 Backups are saved to `C:\Momento\backup`, one folder per account. You can also download a backup file from Settings and restore it later on any device.
 
-## Releases and automatic updates
-
-A release is built and published when a version tag is pushed. To make a release:
-
-1. Update the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`.
-2. Add the new version to `docs/CHANGELOG.md` and `release-notes-current.md`.
-3. Commit and push to `main`.
-4. Create and push the tag:
-
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-
-Replace `X.Y.Z` with the new version. Each tag gets its own release on the Releases page.
-
-Installed builds check for updates and download them only if the update is signed with the project's private key. The release workflow signs updates using two repository secrets:
-
-- `TAURI_SIGNING_PRIVATE_KEY`
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
-
-Keep the private key out of the repository and out of chat. Only the owner needs it. Local builds and forks do not, because only release builds are signed.
-
-To create a new key, run:
-
-npx tauri signer generate -w %USERPROFILE%\.tauri\momento.key
-
-Then put the printed public key into the `pubkey` field in `src-tauri/tauri.conf.json`.
 
 ## Contributing
 
