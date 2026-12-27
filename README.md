@@ -1,13 +1,15 @@
 # Momento
 
-Momento is a gamified daily planner. Plan your day in time blocks, earn XP, level up, open crates, finish quests, and track focus sessions. It runs as a Windows desktop app built with Tauri, with optional cloud sync.
+**Plan the day, play the day.**
+
+Momento turns your daily schedule into a game. Build your day in time blocks, earn XP, level up, open crates, finish quests, and track focus sessions. It runs as a Windows desktop app built with Tauri, with optional cloud sync.
 
 ## Features
 
 - Time-block schedule with weekly templates, Today mode and gap suggestions
 - XP, levels, streaks, crates and rewards
 - Daily and weekly quests with a stats panel
-- Focus timer that logs focused minutes toward quests
+- Focus timer that logs focused minutes toward your quests
 - Music page with local files and online search
 - Calendar events, to-dos and notes
 - Week Review with insights and iCalendar export
@@ -19,24 +21,26 @@ Momento is a gamified daily planner. Plan your day in time blocks, earn XP, leve
 
 ## Download
 
-Get the installer from the Releases page. Installed builds check for updates when they start.
+Get the latest installer from the [latest release](https://github.com/l3gitfoxy/momento/releases/latest) page. Installed builds check for updates when they start.
 
-## Development setup
+Windows 10 and 11 only.
 
-You need:
+## Getting started (for developers)
 
-- Node.js LTS (version 20 or newer)
-- Rust, from rustup.rs
-- Visual Studio C++ Build Tools (accept the C++ workload during install)
-- WebView2 runtime (already installed on Windows 10 and 11)
+### Requirements
 
-Then run these steps in the project folder:
+- Node.js 20 or newer
+- Rust, from [rustup.rs](https://rustup.rs)
+- Visual Studio Build Tools with the **Desktop development with C++** workload
+- WebView2 runtime (already included in Windows 10 and 11)
+
+### Run the app
 
 1. Install the packages:
 
    `npm install`
 
-2. Build the bundled account server. This creates `src-tauri\binaries\momento-server-x86_64-pc-windows-msvc.exe`:
+2. Build the bundled account server:
 
    `npm run build:server`
 
@@ -46,9 +50,31 @@ Then run these steps in the project folder:
 
 No signing key is needed for any of these steps.
 
-## Building the installer
+### Run the account server on its own
 
-Run:
+The desktop app is Windows only, but the account server runs anywhere Node.js 20 or newer is installed:
+
+`node server/server.js`
+
+It listens on `127.0.0.1:8787` by default.
+
+## Testing
+
+Run the test suite:
+
+`npm test`
+
+It covers the account server and the consistency checks for versions, changelog and synced data.
+
+## Changelog
+
+The changelog has one source: `docs/CHANGELOG.md`. After editing it, regenerate the in-app changelog and release notes:
+
+`npm run changelog`
+
+The build and release scripts run this automatically.
+
+## Building the installer
 
 `npm run build:win`
 
@@ -59,27 +85,30 @@ The installer is written to `src-tauri\target\release\bundle\nsis\`.
 | Path | What it is |
 |-|-|
 | `index.html`, `style.css` | The app screen and styles |
-| `src/script.js` | The app logic: schedule, XP, quests, focus, music, backups |
+| `src/script.js` | App logic: schedule, XP, quests, focus, music, backups |
 | `src/ai-chatbot.js` | The AI planner chat |
 | `src/tauri-shim.js` | Bridge between the app and the desktop features |
 | `server/server.js` | Local account server: sign-in, sync, music search, AI, offline sync |
 | `src-tauri/` | Rust shell, window, tray, backups, updater and build config |
-| `src-tauri/tauri.release.conf.json` | Extra settings used only by release builds |
-| `scripts/` | Build helper scripts |
+| `scripts/` | Build and changelog helper scripts |
+| `tests/` | Automated tests |
 | `docs/CHANGELOG.md` | Full version history |
-| `.github/workflows/release.yml` | Builds and publishes releases |
+| `docs/Privacy-Policy.md` | Privacy policy |
 
+## Your data
 
-## Backups
-
-Backups are saved to `C:\Momento\backup`, one folder per account. You can also download a backup file from Settings and restore it later on any device.
-
+- **Local accounts** are stored in `C:\Momento\users.json`.
+- **Backups** are saved to `C:\Momento\backup`, one folder per account. You can also download a backup from Settings and restore it on any device.
+- **Cloud sync** with Google or Discord is optional. Local accounts work without it.
 
 ## Contributing
 
-Fork the repo, make your changes, and open a pull request. You do not need a signing key to build or test your changes.
+Contributions are welcome. Fork the repo, create a branch, make your changes, and open a pull request. You do not need a signing key to build or test.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
 
 ## Notes
 
-- Windows only. The installer targets Windows 10 and 11.
-- The desktop app runs the account server as a bundled program, so it does not need Node.js installed to run.
+- The desktop app bundles the account server, so Node.js does not need to be installed to run Momento.

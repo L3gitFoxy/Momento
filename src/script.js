@@ -258,6 +258,9 @@ function getDefaultAppData() {
         notes: {},
         presets: {},
         builtInPresetsRemoved: true,
+        hiddenBuiltInPresets: [],
+        themeId: "purple",
+        completionLog: {},
         currentDay: getTodayIndex(),
         appliedRoutine: "Custom",
         lastResetWeek: getWeekIdentifier(),
@@ -1486,7 +1489,7 @@ function initAuthUI() {
             '    <input id="auth-password" type="password" name="password" autocomplete="current-password" placeholder="••••••••" minlength="4" required />' +
             '  </label>' +
             '  <button type="submit" id="auth-local-submit" class="auth-submit auth-local-submit">Log in</button>' +
-            '  <p class="auth-hint">Saved on this PC as <code>C:\\Momento\\users.json</code> (Electron). Works offline, no Google/Discord needed.</p>' +
+            '  <p class="auth-hint">Saved on this PC as <code>C:\\Momento\\users.json</code> (desktop app). Works offline, no Google/Discord needed.</p>' +
             '</form>';
         const anchor = document.getElementById("discord-signin-btn") || googleBtn;
         if (anchor && anchor.parentNode) {
@@ -1750,8 +1753,7 @@ function mergeAppData(local, remote) {
 function applyProfileData(parsed) {
     const pendingLocal = takePendingLocalMerge();
     if (pendingLocal) {
-        parsed = mergeAppData(pendingLocal, parsed && typeof parsed === "object" ? parsed : {});
-        try { showToast("Your local data was merged into this online account.", "success"); } catch (e) {}
+        keepMergeReview(pendingLocal);
     }
     if (!parsed || typeof parsed !== "object") return;
     try {
@@ -1810,9 +1812,67 @@ function applyProfileData(parsed) {
     syncBuiltInPresets();
     ensureDays();
     saveData(true);
+    maybeShowMergeReview();
+}
+
+/* Merge review: a local-to-online merge waits for the user to confirm it against
+   the online account they actually signed in to. Nothing is written before that. */
+const MERGE_REVIEW_KEY = "Momento_merge_review";
+const MERGE_REVIEW_TTL = 30 * 60 * 1000;
+
+function keepMergeReview(localData) {
+    try {
+        localStorage.setItem(MERGE_REVIEW_KEY, JSON.stringify({ savedAt: Date.now(), data: localData }));
+    } catch (e) {
+        showToast("Could not keep your local data for the merge. Free up some space and try again.", "error");
+    }
+}
+
+function maybeShowMergeReview() {
+    let raw = null;
+    try { raw = localStorage.getItem(MERGE_REVIEW_KEY); } catch (e) {}
+    if (!raw || document.getElementById("merge-review")) return;
+    let review = null;
+    try { review = JSON.parse(raw); } catch (e) {}
+    const fresh = review && Date.now() - Number(review.savedAt || 0) < MERGE_REVIEW_TTL;
+    if (!fresh || !review.data || typeof review.data !== "object") {
+        try { localStorage.removeItem(MERGE_REVIEW_KEY); } catch (e) {}
+        return;
+    }
+    const who = fxEscapeHtml(String(currentUser || "this account"));
+    const overlay = document.createElement("div");
+    overlay.id = "merge-review";
+    overlay.className = "acct-switch-overlay";
+    overlay.innerHTML = `<div class="acct-switch-box">
+            <h3>Merge local data?</h3>
+            <p>Your local data is ready to merge into the online account <strong>${who}</strong>. Nothing changes until you confirm.</p>
+            <div class="acct-row"><button type="button" data-act="merge">Merge into ${who}</button></div>
+            <div class="acct-row"><button type="button" data-act="skip">Keep only this account's data</button></div>
+        </div>`;
+    document.body.appendChild(overlay);
+    overlay.addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-act]");
+        if (!btn) return;
+        overlay.remove();
+        if (btn.dataset.act === "merge") confirmMergeReview(review.data);
+        else { try { localStorage.removeItem(MERGE_REVIEW_KEY); } catch (err) {} }
+    });
+}
+
+function confirmMergeReview(localData) {
+    try { localStorage.removeItem(MERGE_REVIEW_KEY); } catch (e) {}
+    const online = JSON.parse(JSON.stringify(data));
+    applyAppDataObject(mergeAppData(localData, online));
+    syncBuiltInPresets();
+    ensureDays();
+    Promise.resolve(saveData()).finally(() => {
+        try { showToast("Your local data was merged into this online account.", "success"); } catch (e) {}
+        setTimeout(() => location.reload(), 800);
+    });
 }
 
 function finishAuth() {
+    maybeShowMergeReview();
     hideAuthScreen();
     const chip = document.getElementById("profile-chip");
     if (chip) {
@@ -1880,6 +1940,7 @@ function finishAuth() {
 }
 
 function logout() {
+    try { localStorage.removeItem(PENDING_MERGE_KEY); } catch (e) {}
     if (typeof isLocalProfile === "function" && isLocalProfile()) {
         setSession(null);
         currentUser = null;
@@ -2507,6 +2568,7 @@ function applyAppDataObject(parsed) {
     data.rewardsUnlocked = Array.isArray(parsed.rewardsUnlocked) ? parsed.rewardsUnlocked : [];
     data.themeId = parsed.themeId || "purple";
     data.preferredChime = parsed.preferredChime || "default";
+    data.builtInPresetsRemoved = parsed.builtInPresetsRemoved !== undefined ? !!parsed.builtInPresetsRemoved : defaults.builtInPresetsRemoved;
     data.hiddenBuiltInPresets = Array.isArray(parsed.hiddenBuiltInPresets)
         ? parsed.hiddenBuiltInPresets
         : [];
@@ -6534,7 +6596,7 @@ function renderPreviewDay() {
         c.innerHTML = tasks.map((t, i) => {
             const start = String(t.start || "?").slice(0, 5);
             const end = String(t.end || "?").slice(0, 5);
-            const task = String(t.task || "Block").replace(/"/g, "&quot;");
+            const task = fxEscapeHtml(String(t.task || "Block"));
             return '<div class="preview-block-row" data-i="' + i + '">' +
                 '<span class="preview-time">' + start + " - " + end + "</span>" +
                 '<input type="text" value="' + task + '" data-i="' + i + '" class="preview-task-input" />' +
@@ -12191,7 +12253,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "10.3.2";
+const CHANGELOG_VERSION = "10.3.3";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -12392,187 +12454,6 @@ const TUTORIAL_STEPS = [
         action: null,
         waitFor: null
     }
-];
-
-const CHANGELOG_6_2 = [
-    "Discord sign-in alongside Google and local accounts",
-    "Richer AI chatbot with a large NLP corpus for natural conversation",
-    "Chat replies stay helpful and gently steer back to Momento"
-];
-
-const CHANGELOG_7_0 = [
-    "AI week builder: lock fixed classes and sports, then auto-fill the rest",
-    "Live week preview with Accept, Request changes, and Cancel",
-    "Account personalisation quiz (synced) for smarter schedules",
-    "Week edit mode that applies your changes without duplicating blocks",
-    "Animated tutorial steps",
-    "Bug fixes for first-check XP sound, day locks, and theme contrast"
-];
-
-const CHANGELOG_8_0 = [
-    "Personal AI: plug in your own key (e.g. Groq) for chat and week planning",
-    "Settings gear: online/offline AI routing, personal model, run in background",
-    "Full-screen AI chat with markdown replies",
-    "Chat can open crates, todos, calendar, themes, settings, and more",
-    "Week Accept keeps your XP; rate-limit friendly AI calls",
-    "Quick Add for… on todos (today, tomorrow, next week…)",
-    "XP boosters: duration by crate tier, multiplier free-rolls with luck",
-    "Desktop system tray with app icon when run in background"
-];
-
-const CHANGELOG_8_1 = [
-    "Clock types (rank): Plain, Page-turner, Digital, Analog, Stacked, Orbit Ring, Chronograph",
-    "Crate clocks: Celestial, Crystal, Ember, Void Gate, Aurora Arc",
-    "Bigger clock faces; 12h/24h format in Settings (synced with account)",
-    "Week analyser detects overnight sleep gaps; AI regenerate to match intent",
-    "Search music BETA note; clearer Online website + GitHub footer links",
-    "System tray on startup, open-at-login option, volume mixer, editable system prompt"
-];
-
-const CHANGELOG_9_0 = [
-    "Day Flex: reshape the rest of today around remaining blocks (anchors like school stay fixed)",
-    "Voice control: mic → silent Momento AI → actions + spoken reply",
-    "Whisper transcription when a personal API key is set (works in Electron)",
-    "Voice / TTS volume in the volume mixer; smoother system speech",
-    "Now-playing bar no longer draggable; stays put while you work"
-];
-
-const CHANGELOG_9_1_1 = [
-    "Vercel web deploy no longer tries to build the Windows installer",
-    "Installer updates overwrite the same Momento (fixed NSIS identity)",
-    "Safer auto-update after cancelling a download",
-    "v9.1.0: general bug fixes"
-];
-
-const CHANGELOG_9_2_0 = [
-    "Resolved an error regarding offline mode",
-    "Changed how the in-app settings are saved"
-];
-
-const CHANGELOG_9_2_1 = [
-    "Version watermark (auto from package.json / desktop version)",
-    "Smaller XP pill on mobile",
-    "Cleaner repo layout (src, electron, server, data, docs)",
-    "Changelog shower for v9.2.1"
-];
-
-const CHANGELOG_9_2_2 = [
-    "Old man mode, hide all gamification (XP UI, crates, customiser, reward popups); progress still saved",
-    "Version watermark moved so it no longer sits under the settings gear",
-    "Changelog shower for v9.2.2"
-];
-
-const CHANGELOG_9_3_0 = [
-    "Week apply only claws XP from today, other weekdays keep past progress",
-    "Anti-dupe claim ledger for crate keys only: re-applying a week cannot re-roll keys for already-claimed blocks that day",
-    "If a full day was already key-claimed, extra blocks on re-apply still grant no keys (XP still works; silent)"
-];
-
-const CHANGELOG_9_4_2 = [
-    "Deleting a completed block only revokes its XP when the block is from today",
-    "Delete toast now shows the actual XP revoked instead of 0",
-    "XP is recorded with the day it was earned, so revocation uses the real calendar date"
-];
-
-const CHANGELOG_10_3_2 = [
-    "Focus minutes now count toward your focus quests while the timer runs, not only when you pause",
-    "Shuffle button next to Repeat in your library. Repeat now only loops back to the first track at the end of the list",
-    "Account switcher in the profile menu: merge your local data into an online account, or your online data into a local account (create one if you need to)",
-    "Local accounts you have used on this device are remembered for merging",
-    "Your recurring routine now saves and reloads correctly",
-    "Accounts are protected: if the accounts file can't be read, saves pause and a copy is kept instead of overwriting anything",
-    "Sessions expire after 30 days, and session tokens are no longer stored in plain text",
-    "The local server only accepts connections from this computer, and only the app's own files are served",
-    "Larger saves are allowed (up to 20 MB)",
-    "Security: Content Security Policy added, and task names are escaped before display",
-    "Release builds no longer delete an existing release when a tag is re-run",
-    "Bug fixes and stability improvements"
-];
-
-const CHANGELOG_10_3_1 = [
-    "Google and other sign-ins stay inside the Momento window and return you signed in, instead of landing on the website",
-    "Links to the website, GitHub and other pages open in your browser",
-    "Bug fixes and stability improvements"
-];
-
-const CHANGELOG_10_3_0 = [
-    "Momento is now a Tauri app: a lighter Windows installer, built on a Rust shell instead of Electron",
-    "The local server runs as a bundled sidecar, so accounts, cloud sync, music, the AI planner and offline sync all work as before",
-    "Tray icon, run in background, open at login and single-instance support rebuilt for Tauri",
-    "Backups (create, restore and delete) work in the desktop app, in the same folder and file format as before",
-    "Auto-updates are paused in this release while the Tauri updater is set up; check GitHub for new versions",
-    "Block focus sessions use the time left in the block, then end with a break (2 minutes for short blocks, 5 for longer)",
-    "Gap-filling: suggested blocks for free time today, drawn from your usual tasks and fitted around calendar events",
-    "Week Review insights: blocks completed against last week, time per category, and your most productive hours",
-    "Cloud sync no longer stalls or resets data; saves time out cleanly and retry",
-    "Quests: the daily roll can't get stuck empty, Show up counts, quest stats show every type you have seen, and claims pay the XP the card shows",
-    "The changelog now shows after an update for guests as well as signed-in accounts",
-    "Bug fixes and stability improvements"
-];
-
-const CHANGELOG_10_2_0 = [
-    "Focus timer lengths: click the timer to pick 17/3 (Quick sprint), 25/5 (Classic) or 50/10 (Deep work) - the two extra modes unlock through the rank rewards",
-    "Fixed the Focus+ rank reward, which promised extra timer lengths but never actually did anything",
-    "Ten new multi-hue themes (Vaporwave, Cyberpunk, Solar, Lagoon, Molten, Borealis, Inferno, Arctic, Solstice, Prism) - each carries its own four-colour palette instead of being another shade of one colour",
-    "Themes can now define their own extra hues, so the futuristic UI really uses multiple colours instead of hue rotations",
-    "New Celestial rank tier (10 levels) so the best themes have a home - levels 1 to 50 keep their old numbers",
-    "Better themes now unlock at higher tiers",
-    "Bug fixes and stability improvements"
-];
-
-const CHANGELOG_10_1_1 = [
-    "Repeat button in Your library: the local track list loops back to the first track instead of stopping",
-    "Focus timer no longer jumps into a break after a long absence - a session that ran out while you were away now ends cleanly",
-    "Quest tracker is now truly all-time: quests that run out without being claimed count as missed instead of vanishing, and new quests are no longer handed out multiple times a day or mid-week",
-    "Focus stats: a day with 0 minutes now shows no bar at all instead of looking as tall as a 30 minute day",
-    "AI system prompt: the Reset to default button now really gives you the default, and the prompt explains how the app is laid out (time blocks live in the week planner, the calendar is for events, and so on)",
-    "Weekly review remade: it now covers the last 7 days ending today, leaves out days that have not happened yet, can show several best and several worst days, and no longer compares against older weeks",
-    "Bug fixes and stability improvements"
-];
-
-const CHANGELOG_10_1_0 = [
-    "New and improved walk-through tutorial: a spotlight tour that walks you through the real app, dims everything else, highlights the exact button to press, and waits for you to actually do it before moving on",
-    "Added draggable now-playing bar: pick it up and drop it anywhere on screen (it remembers where you put it)",
-    "Volume mixer works properly now: sliders apply live as you drag them, music and voice can go past 100% (up to 500%), and the now-playing slider respects the mixer setting",
-    "No more cloud-sync error spam: saves are bundled together instead of flooding the database, and a busy server retries quietly in the background instead of throwing an error toast every few seconds",
-    "AI chat memory reliably forgets: closing the app or the tab always wipes the conversation memory, so the assistant starts fresh every time",
-    "Quest progress saves properly: quest state is written and restored correctly, so completed quests no longer disappear",
-    "Tools sidebar behaves: it no longer slides open on its own, and it stays put while you use its dropdowns",
-    "Changelog shower now actually appears (after you sign in, never over the sign-in screen)",
-    "Bug fixes and stability improvements"
-];
-
-const CHANGELOG_10_0_0 = [
-    "Complete visual overhaul: emojis replaced with Google Material Symbols icons, redesigned UI throughout",
-    "Redesigned to-dos, focus timer, and settings pages",
-    "Added undo feature (Ctrl+Z) for destructive actions",
-    "Added AI memory feature (personal AI remembers your chat within a session)",
-    "Added weekly recurring preset mode (auto-applies your preset each new week)",
-    "Bug fixes and stability improvements"
-];
-
-const CHANGELOG_9_4_1 = [
-    "Data restore points in Settings, per account, under Momento/backup",
-    "Completed blocks stay checked; applying a week no longer removes XP",
-    "Focus timer keeps running when you leave the page, minimize, or tray",
-    "Quest XP scales with rank; dailies/weeklies only refresh at period end",
-    "Premium themes moved later in the reward chain",
-    "Safer login: empty cloud data cannot wipe your progress"
-];
-
-const CHANGELOG_9_4_0 = [
-    "Today Mode: live current block with Done, Snooze 10m, Skip, and focus lock",
-    "Recovery plan when you fall behind on flexible blocks (one-tap apply)",
-    "End-of-day recap with what you protected and what slipped",
-    "Single-instance app: second launch opens the running Momento instead of a stuck login",
-    "Themes apply to footer links, mic, Day Flex, and update card"
-];
-
-const CHANGELOG_9_3_1 = [
-    "To-dos due today or tomorrow can no longer be deleted (finish them for XP)",
-    "Half XP for one-day-late to-dos works reliably again",
-    "Week builder and crate UI feel cleaner while the AI is thinking",
-    "Smarter week planning with your personal AI model when enabled"
 ];
 
 let _tutorialIndex = 0;
@@ -13027,27 +12908,7 @@ function openChangelog() {
     const title = document.getElementById("changelog-title");
     if (title) title.textContent = "Momento " + CHANGELOG_VERSION;
     if (body) {
-        const cl = [
-            typeof CHANGELOG_10_3_2 !== "undefined" ? CHANGELOG_10_3_2 : null,
-            typeof CHANGELOG_10_3_1 !== "undefined" ? CHANGELOG_10_3_1 : null,
-            typeof CHANGELOG_10_3_0 !== "undefined" ? CHANGELOG_10_3_0 : null,
-            typeof CHANGELOG_10_2_0 !== "undefined" ? CHANGELOG_10_2_0 : null,
-            typeof CHANGELOG_10_1_1 !== "undefined" ? CHANGELOG_10_1_1 : null,
-            typeof CHANGELOG_10_1_0 !== "undefined" ? CHANGELOG_10_1_0 : null,
-            typeof CHANGELOG_10_0_0 !== "undefined" ? CHANGELOG_10_0_0 : null,
-            typeof CHANGELOG_9_4_2 !== "undefined" ? CHANGELOG_9_4_2 : null,
-            typeof CHANGELOG_9_4_1 !== "undefined" ? CHANGELOG_9_4_1 : null,
-            typeof CHANGELOG_9_4_0 !== "undefined" ? CHANGELOG_9_4_0 : null,
-            typeof CHANGELOG_9_3_1 !== "undefined" ? CHANGELOG_9_3_1 : null,
-            typeof CHANGELOG_9_3_0 !== "undefined" ? CHANGELOG_9_3_0 : null,
-            typeof CHANGELOG_9_2_2 !== "undefined" ? CHANGELOG_9_2_2 : null,
-            typeof CHANGELOG_9_2_1 !== "undefined" ? CHANGELOG_9_2_1 : null,
-            typeof CHANGELOG_9_2_0 !== "undefined" ? CHANGELOG_9_2_0 : null,
-            typeof CHANGELOG_9_1_1 !== "undefined" ? CHANGELOG_9_1_1 : null,
-            typeof CHANGELOG_9_0 !== "undefined" ? CHANGELOG_9_0 : null,
-            typeof CHANGELOG_8_1 !== "undefined" ? CHANGELOG_8_1 : null,
-            CHANGELOG_8_0
-        ].find(list => Array.isArray(list));
+        const cl = (window.MOMENTO_CHANGELOG_LISTS || []).map((x) => x[1]).find(list => Array.isArray(list));
         body.innerHTML = "<ul>" + cl.map(x => `<li>${x}</li>`).join("") + "</ul>";
     }
     if (el) {
@@ -14755,7 +14616,7 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    var FALLBACK = "10.3.2";
+    var FALLBACK = "10.3.3";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");
@@ -15276,7 +15137,7 @@ async function startVoiceListen() {
             if (typeof showToast === "function") {
                 showToast(
                     _isElectronApp()
-                        ? "Electron can’t use Chrome’s free speech API. Set a personal API key in Settings (Whisper), then try again."
+                        ? "The desktop app can’t use Chrome’s free speech API. Set a personal API key in Settings (Whisper), then try again."
                         : "Speech service failed. Check connection or try Chrome.",
                     "warn"
                 );
@@ -17636,7 +17497,8 @@ function takePendingLocalMerge() {
     try { localStorage.removeItem(PENDING_MERGE_KEY); } catch (e) {}
     try {
         const p = JSON.parse(raw);
-        return p && p.data && typeof p.data === "object" ? p.data : null;
+        const fresh = Date.now() - Number(p && p.savedAt || 0) < 10 * 60 * 1000;
+        return p && p.data && typeof p.data === "object" && fresh ? p.data : null;
     } catch (e) { return null; }
 }
 
@@ -17670,8 +17532,14 @@ async function startMergeLocalIntoOnline(provider) {
 
 /* Online to local: signs in to a local account (or creates one), merges the
    online data into it, then switches the app to that local account. */
+/* The local server's address. The page's own origin is not the server inside the
+   desktop app (it is http://tauri.localhost), so never derive it from location. */
+function localServerBase() {
+    return (localStorage.getItem("MOMENTO_MUSIC_API") || "http://127.0.0.1:8787").replace(/\/$/, "");
+}
+
 async function mergeOnlineIntoLocal(name, password, create) {
-    const base = (MUSIC_API() || "http://127.0.0.1:8787").replace(/\/$/, "");
+    const base = localServerBase();
     const res = await fetch(base + (create ? "/api/auth/signup" : "/api/auth/login"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },

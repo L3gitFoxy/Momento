@@ -1,7 +1,5 @@
 node_modules/
 dist/
-music-server/momento-profile.json
-music-server/.env
 # Tauri
 src-tauri/target/
 src-tauri/gen/
@@ -10,3 +8,9 @@ src-tauri/binaries/
 
 # Tauri updater signing key (never commit)
 *.key
+
+# Local account data and secrets
+server/momento-profiles.json
+server/*.unreadable-*.bak
+.env
+server/.env

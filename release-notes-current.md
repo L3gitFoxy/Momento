@@ -1,16 +1,11 @@
-# Momento v10.3.2
+# Momento v10.3.3
 
 ### For you
-* **Focus minutes count toward focus quests while the timer runs**, not only when you pause
-* **Shuffle** next to Repeat in your library. Repeat now only loops back to the first track at the end of the list
-* **Account switcher** in the profile menu: merge your local data into an online account, or your online data into a local account (create one if you need to)
-* **Recurring routine** now saves and reloads correctly
-* **Accounts are protected**: if the accounts file can't be read, saves pause and a copy is kept instead of overwriting anything
+* **Merging local data is now confirmed first.** When you move a local account online, Momento shows the online account you signed in to and waits for you to confirm before merging anything
 * Bug fixes and stability improvements
 
 ### Security and maintenance
-* Sessions expire after 30 days, and session tokens are no longer stored in plain text
-* The local server only accepts connections from this computer, and only the app's own files are served
-* Content Security Policy added; task names are escaped before display
-* Larger saves are allowed (up to 20 MB)
-* Electron code removed; the release workflow no longer deletes an existing release
+* The cloud sync library is pinned to an exact version and checked with an integrity hash, so the app only runs the exact file that was reviewed
+* The release build uses a pinned build action, so a change upstream cannot alter release builds
+* The test suite runs with `npm test`, and the tests now check that every synced field is saved and loaded
+* Version numbers, cache markers and the changelog are updated together

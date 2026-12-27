@@ -1,18 +1,19 @@
 {
   "name": "momento",
-  "version": "10.3.2",
+  "version": "10.3.3",
   "description": "Momento \u2014 offline-first gamified schedule app with optional google sync",
   "scripts": {
     "start": "tauri dev",
-    "build": "node scripts/build-tauri-frontend.js",
+    "build": "node scripts/sync-changelog.js && node scripts/build-tauri-frontend.js",
     "build:win": "npm run build:server && tauri build --bundles nsis",
-    "release": "node scripts/prepare-release-notes.js && npm run build:server && tauri build --bundles nsis",
-    "prepare-release-notes": "node scripts/prepare-release-notes.js",
+    "release": "node scripts/sync-changelog.js && npm run build:server && tauri build --bundles nsis",
     "build:server": "pkg server/server.js --targets node20-win-x64 --output src-tauri/binaries/momento-server-x86_64-pc-windows-msvc.exe",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "node --test",
+    "changelog": "node scripts/sync-changelog.js"
   },
   "author": "Momento",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/L3gitFoxy/Momento.git"

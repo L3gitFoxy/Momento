@@ -214,6 +214,53 @@ function saveProfiles(db) {
   }
 }
 
+const ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
+const LOCK_MS = 15 * 60 * 1000;
+const attemptLog = new Map();
+
+function attemptLocked(key) {
+  const r = attemptLog.get(key);
+  return !!(r && r.until && r.until > Date.now());
+}
+
+function attemptFailed(key, max) {
+  const now = Date.now();
+  let r = attemptLog.get(key);
+  if (!r || now - r.first > ATTEMPT_WINDOW_MS) r = { count: 0, first: now, until: 0 };
+  r.count += 1;
+  if (r.count >= max) r.until = now + LOCK_MS;
+  attemptLog.set(key, r);
+}
+
+function attemptCleared(key) {
+  attemptLog.delete(key);
+}
+
+function ipOf(req) {
+  return (req.socket && req.socket.remoteAddress) || "unknown";
+}
+
+/* Checks a save payload has the shape the app writes. Returns an error message or null. */
+const NUMBER_FIELDS = ["xp", "streak", "totalTasksCompleted", "crateKeys", "savedAt", "todoSlotBonus"];
+const ARRAY_FIELDS = ["todos", "calendarEvents", "rewardsUnlocked", "crateHistory", "boosterInventory", "crateUnlocks", "dismissedMissedEvents", "activeCosmetics"];
+const OBJECT_FIELDS = ["schedules", "presets", "notes", "focusLog", "questStats", "widgetLayout", "themeAliases", "dayClaims", "completionLog", "quests", "personalization"];
+const STRING_FIELDS = ["recurringRoutine", "lastCompletedDate", "customRankTitle", "profileFlair"];
+function validateSavePayload(d) {
+  if (d === null) return null;
+  if (typeof d !== "object" || Array.isArray(d)) return "data must be an object";
+  for (const k of NUMBER_FIELDS) if (d[k] != null && !(typeof d[k] === "number" && Number.isFinite(d[k]))) return "field " + k + " must be a number";
+  for (const k of ARRAY_FIELDS) if (d[k] != null && !Array.isArray(d[k])) return "field " + k + " must be a list";
+  for (const k of OBJECT_FIELDS) if (d[k] != null && (typeof d[k] !== "object" || Array.isArray(d[k]))) return "field " + k + " must be an object";
+  for (const k of STRING_FIELDS) if (d[k] != null && typeof d[k] !== "string") return "field " + k + " must be text";
+  if (d.schedules) {
+    for (const day of Object.keys(d.schedules)) {
+      const blocks = d.schedules[day];
+      if (blocks != null && !Array.isArray(blocks)) return "schedule for " + day + " must be a list";
+    }
+  }
+  return null;
+}
+
 function hasUserData(d) {
   if (!d || typeof d !== "object") return false;
   const countBlocks = (schedules) => {
@@ -742,6 +789,10 @@ function createHandler() {
       
       
       if (u.pathname === "/api/auth/signup" && req.method === "POST") {
+        if (attemptLocked("signup:" + ipOf(req))) {
+          return sendJson(res, 429, { error: "Too many new accounts from this address. Try again later." });
+        }
+        attemptFailed("signup:" + ipOf(req), 20);
         const body = await readBody(req);
         const username = String(body.username || "").trim().toLowerCase();
         const password = String(body.password || "");
@@ -772,10 +823,20 @@ function createHandler() {
         const password = String(body.password || "");
         const db = loadProfiles();
         const user = db.users[username];
-        if (!user) return sendJson(res, 401, { error: "No account found" });
+        const ip = ipOf(req);
+        if (attemptLocked("user:" + username) || attemptLocked("ip:" + ip)) {
+          return sendJson(res, 429, { error: "Too many attempts. Try again in a few minutes." });
+        }
+        if (!user) {
+          attemptFailed("ip:" + ip, 30);
+          return sendJson(res, 401, { error: "No account found" });
+        }
         if (hashPass(password, user.salt) !== user.passHash) {
+          attemptFailed("user:" + username, 5);
+          attemptFailed("ip:" + ip, 30);
           return sendJson(res, 401, { error: "Wrong password" });
         }
+        attemptCleared("user:" + username);
         const token = makeToken();
         tokensMemory.set(tkey(token), username);
         tokenExpiry.set(tkey(token), Date.now() + 30 * 24 * 60 * 60 * 1000);
@@ -800,6 +861,8 @@ function createHandler() {
         }
         const body = await readBody(req);
         const incoming = body.data || null;
+        const shapeError = validateSavePayload(incoming);
+        if (shapeError) return sendJson(res, 400, { error: "Invalid data: " + shapeError });
 
         if (hasUserData(user.data) && !hasUserData(incoming)) {
           console.warn("[Momento] ignored empty data upload for", username, "- kept existing data");
