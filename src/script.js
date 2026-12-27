@@ -272,7 +272,7 @@ function getDefaultAppData() {
         dismissedMissedEvents: [],
         missedEventAnswers: {},
         focusLog: {},
-        questStats: {},
+        questStats: {}, recurringRoutine: null,
         todoSlotBonus: 0,
         customRankTitle: "",
         profileFlair: "",
@@ -1605,7 +1605,7 @@ const NEWER_WINS_KEYS = ["xp", "streak", "totalTasksCompleted", "crateKeys", "cr
     "crateHistory", "boosterInventory", "crateUnlocks", "rewardsUnlocked", "quests", "widgetLayout",
     "themeAliases", "activeCosmetics", "hiddenBuiltInPresets", "dayClaims", "lastCompletedDate", "lastResetWeek",
     "activeBooster", "builtInPresetsRemoved", "appliedRoutine", "theme", "themeId", "preferredChime",
-    "customRankTitle", "profileFlair", "completionLog"];
+    "customRankTitle", "profileFlair", "completionLog", "recurringRoutine"];
 
 function maxCounts(a, b) {
     const A = (a && typeof a === "object") ? a : {};
@@ -1748,16 +1748,15 @@ function mergeAppData(local, remote) {
 }
 
 function applyProfileData(parsed) {
+    const pendingLocal = takePendingLocalMerge();
+    if (pendingLocal) {
+        parsed = mergeAppData(pendingLocal, parsed && typeof parsed === "object" ? parsed : {});
+        try { showToast("Your local data was merged into this online account.", "success"); } catch (e) {}
+    }
     if (!parsed || typeof parsed !== "object") return;
     try {
         if (!isMeaningfulAppData(parsed) && isMeaningfulAppData(typeof data !== "undefined" ? data : null)) {
             console.warn("[applyProfileData] kept local data, cloud payload was empty");
-            return;
-        }
-    } catch (e) {}
-    try {
-        if (!isMeaningfulAppData(parsed) && isMeaningfulAppData(typeof data !== "undefined" ? data : null)) {
-            console.warn("[applyProfileData] ignored empty profile payload to protect local data");
             return;
         }
     } catch (e) {}
@@ -1782,7 +1781,6 @@ function applyProfileData(parsed) {
         data.todos = Array.isArray(parsed.todos) ? parsed.todos : [];
         data.calendarEvents = Array.isArray(parsed.calendarEvents) ? parsed.calendarEvents : [];
         data.dismissedMissedEvents = Array.isArray(parsed.dismissedMissedEvents) ? parsed.dismissedMissedEvents : (data.dismissedMissedEvents || []);
-        data.dismissedMissedEvents = Array.isArray(parsed.dismissedMissedEvents) ? parsed.dismissedMissedEvents : (data.dismissedMissedEvents || []);
         data.missedEventAnswers = (parsed.missedEventAnswers && typeof parsed.missedEventAnswers === "object") ? parsed.missedEventAnswers : (data.missedEventAnswers || {});
         if (parsed.sfxEnabled !== undefined) data.sfxEnabled = !!parsed.sfxEnabled;
         if (parsed.levelUpSoundEnabled !== undefined) data.levelUpSoundEnabled = !!parsed.levelUpSoundEnabled;
@@ -1795,6 +1793,7 @@ function applyProfileData(parsed) {
         data.boosterInventory = Array.isArray(parsed.boosterInventory) ? parsed.boosterInventory : [];
         data.activeBooster = parsed.activeBooster || null;
         data.crateUnlocks = Array.isArray(parsed.crateUnlocks) ? parsed.crateUnlocks : [];
+        data.recurringRoutine = (typeof parsed.recurringRoutine === "string" && parsed.recurringRoutine) ? parsed.recurringRoutine : null;
         data.completionLog = (parsed.completionLog && typeof parsed.completionLog === "object") ? parsed.completionLog : {};
 
         data.widgetLayout = (parsed.widgetLayout && typeof parsed.widgetLayout === 'object') ? parsed.widgetLayout : {};
@@ -1918,12 +1917,16 @@ function openProfileMenu() {
         menu.innerHTML =
             '<button type="button" data-act="user">Signed in as <strong>' + displayName + '</strong></button>' +
             '<button type="button" data-act="cloud">' + syncLabel + '</button>' +
+            '<button type="button" data-act="switch">⇄ Switch or merge account</button>' +
             '<button type="button" data-act="logout">Log out</button>';
         menu.addEventListener("click", (e) => {
             const action = e.target.closest("[data-act]")?.dataset.act;
             if (action === "logout") {
                 menu.remove();
                 logout();
+            } else if (action === "switch") {
+                menu.remove();
+                openAccountSwitcher();
             } else if (action === "cloud") {
                 showToast(syncToast, "info");
             }
@@ -2167,7 +2170,7 @@ let data = {
     todos: [],
     calendarEvents: [],
     focusLog: {},
-    questStats: {},
+    questStats: {}, recurringRoutine: null,
     todoSlotBonus: 0,
     customRankTitle: "",
     profileFlair: "",
@@ -2491,6 +2494,7 @@ function applyAppDataObject(parsed) {
         data.boosterInventory = Array.isArray(parsed.boosterInventory) ? parsed.boosterInventory : [];
         data.activeBooster = parsed.activeBooster || null;
         data.crateUnlocks = Array.isArray(parsed.crateUnlocks) ? parsed.crateUnlocks : [];
+        data.recurringRoutine = (typeof parsed.recurringRoutine === "string" && parsed.recurringRoutine) ? parsed.recurringRoutine : null;
         data.completionLog = (parsed.completionLog && typeof parsed.completionLog === "object") ? parsed.completionLog : {};
     let ct = (parsed.clockTheme && typeof parsed.clockTheme === "string") ? parsed.clockTheme : null;
     if (!ct) { try { ct = localStorage.getItem("MOMENTO_CLOCK_THEME"); } catch (e) {} }
@@ -6976,7 +6980,7 @@ function renderBuilderTasks() {
 
     container.innerHTML = tasks.map((t, idx) => `
         <div class="preset-item-row">
-            <span><b>${t.start} - ${t.end}:</b> ${t.task}</span>
+            <span><b>${fxEscapeHtml(t.start)} - ${fxEscapeHtml(t.end)}:</b> ${fxEscapeHtml(t.task)}</span>
             <button onclick="removeSlotFromBuilder(${idx})" class="btn-icon">✕</button>
         </div>
     `).join("");
@@ -7403,6 +7407,7 @@ async function authSignup(username, password) {
         }
         if (res.ok && body && body.token) {
             setSession({ username: key, token: body.token, cloud: false, localFile: true });
+            rememberLocalAccount(key);
             currentUser = key;
             _remoteReady = true;
             const existing = readLocalUserPayload(key);
@@ -7464,6 +7469,7 @@ async function authLogin(username, password) {
         try { body = await res.json(); } catch (e) { body = null; }
         if (res.ok && body && body.token) {
             setSession({ username: key, token: body.token, cloud: false, localFile: true });
+            rememberLocalAccount(key);
             currentUser = key;
             _remoteReady = true;
             loadData();
@@ -12468,6 +12474,21 @@ const CHANGELOG_9_4_2 = [
     "XP is recorded with the day it was earned, so revocation uses the real calendar date"
 ];
 
+const CHANGELOG_10_3_2 = [
+    "Focus minutes now count toward your focus quests while the timer runs, not only when you pause",
+    "Shuffle button next to Repeat in your library. Repeat now only loops back to the first track at the end of the list",
+    "Account switcher in the profile menu: merge your local data into an online account, or your online data into a local account (create one if you need to)",
+    "Local accounts you have used on this device are remembered for merging",
+    "Your recurring routine now saves and reloads correctly",
+    "Accounts are protected: if the accounts file can't be read, saves pause and a copy is kept instead of overwriting anything",
+    "Sessions expire after 30 days, and session tokens are no longer stored in plain text",
+    "The local server only accepts connections from this computer, and only the app's own files are served",
+    "Larger saves are allowed (up to 20 MB)",
+    "Security: Content Security Policy added, and task names are escaped before display",
+    "Release builds no longer delete an existing release when a tag is re-run",
+    "Bug fixes and stability improvements"
+];
+
 const CHANGELOG_10_3_1 = [
     "Google and other sign-ins stay inside the Momento window and return you signed in, instead of landing on the website",
     "Links to the website, GitHub and other pages open in your browser",
@@ -13007,6 +13028,7 @@ function openChangelog() {
     if (title) title.textContent = "Momento " + CHANGELOG_VERSION;
     if (body) {
         const cl = [
+            typeof CHANGELOG_10_3_2 !== "undefined" ? CHANGELOG_10_3_2 : null,
             typeof CHANGELOG_10_3_1 !== "undefined" ? CHANGELOG_10_3_1 : null,
             typeof CHANGELOG_10_3_0 !== "undefined" ? CHANGELOG_10_3_0 : null,
             typeof CHANGELOG_10_2_0 !== "undefined" ? CHANGELOG_10_2_0 : null,
@@ -17585,3 +17607,169 @@ try {
         observeEmojiGlyphs();
     }
 } catch (e) {}
+
+/* ---- Account switching: move data between local and online accounts ---- */
+const LOCAL_ACCOUNTS_KEY = "Momento_local_accounts";
+const PENDING_MERGE_KEY = "Momento_pending_merge";
+let _acctBusy = false;
+
+function listLocalAccounts() {
+    try {
+        const list = JSON.parse(localStorage.getItem(LOCAL_ACCOUNTS_KEY) || "[]");
+        return Array.isArray(list) ? list.filter((x) => typeof x === "string" && x) : [];
+    } catch (e) { return []; }
+}
+
+function rememberLocalAccount(name) {
+    if (!name) return;
+    const list = listLocalAccounts();
+    if (!list.includes(name)) {
+        list.push(name);
+        try { localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(list)); } catch (e) {}
+    }
+}
+
+function takePendingLocalMerge() {
+    let raw = null;
+    try { raw = localStorage.getItem(PENDING_MERGE_KEY); } catch (e) {}
+    if (!raw) return null;
+    try { localStorage.removeItem(PENDING_MERGE_KEY); } catch (e) {}
+    try {
+        const p = JSON.parse(raw);
+        return p && p.data && typeof p.data === "object" ? p.data : null;
+    } catch (e) { return null; }
+}
+
+async function signOutOfCloudLocally() {
+    try {
+        if (supabaseClient && supabaseClient.auth) await supabaseClient.auth.signOut({ scope: "local" });
+    } catch (e) {}
+}
+
+/* Local to online: saves the local data, then signs in. When sign-in returns,
+   applyProfileData merges the saved local data into the online account. */
+async function startMergeLocalIntoOnline(provider) {
+    if (_acctBusy) return;
+    _acctBusy = true;
+    try {
+        try { await saveData(); } catch (e) {}
+        const snapshot = JSON.parse(JSON.stringify(data));
+        try {
+            localStorage.setItem(PENDING_MERGE_KEY, JSON.stringify({ from: currentUser, savedAt: Date.now(), data: snapshot }));
+        } catch (e) {
+            showToast("Could not prepare the merge. Free up some space and try again.", "error");
+            return;
+        }
+        setSession(null);
+        if (provider === "discord") await supabaseSignInWithDiscord();
+        else await supabaseSignInWithGoogle();
+    } finally {
+        _acctBusy = false;
+    }
+}
+
+/* Online to local: signs in to a local account (or creates one), merges the
+   online data into it, then switches the app to that local account. */
+async function mergeOnlineIntoLocal(name, password, create) {
+    const base = (MUSIC_API() || "http://127.0.0.1:8787").replace(/\/$/, "");
+    const res = await fetch(base + (create ? "/api/auth/signup" : "/api/auth/login"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: name, password }),
+        signal: AbortSignal.timeout(8000),
+    });
+    let body = null;
+    try { body = await res.json(); } catch (e) {}
+    if (!res.ok || !body || !body.token) {
+        throw new Error((body && body.error) || "Could not sign in to that local account");
+    }
+    const localData = body.data && typeof body.data === "object" ? body.data : {};
+    const onlineSnapshot = JSON.parse(JSON.stringify(data));
+    const merged = mergeAppData(localData, onlineSnapshot);
+    const put = await fetch(base + "/api/auth/data", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + body.token },
+        body: JSON.stringify({ data: merged }),
+        signal: AbortSignal.timeout(15000),
+    });
+    if (!put.ok) throw new Error("Could not save the merged data to that local account");
+    rememberLocalAccount(name);
+    setSession({ username: name, token: body.token, cloud: false, localFile: true });
+    currentUser = name;
+    _remoteReady = true;
+    await signOutOfCloudLocally();
+    location.reload();
+}
+
+function openAccountSwitcher() {
+    document.getElementById("account-switch")?.remove();
+    const overlay = document.createElement("div");
+    overlay.id = "account-switch";
+    overlay.className = "acct-switch-overlay";
+    const online = !isLocalProfile();
+    const pendingNow = (() => { try { return !!localStorage.getItem(PENDING_MERGE_KEY); } catch (e) { return false; } })();
+
+    let body;
+    if (!online) {
+        body = `<h3>Move this account online</h3>
+            <p>Sign in to the online account you want to use. Your local data will be merged into it.</p>
+            <div class="acct-row"><button type="button" data-act="google">Continue with Google</button></div>
+            <div class="acct-row"><button type="button" data-act="discord">Continue with Discord</button></div>`;
+    } else {
+        const names = listLocalAccounts();
+        const rows = names.length
+            ? names.map((n) => `<div class="acct-row"><strong>${fxEscapeHtml(n)}</strong><button type="button" data-act="pick" data-name="${fxEscapeHtml(n)}">Merge into this</button></div>`).join("")
+            : `<p>No local accounts saved on this device yet.</p>`;
+        body = `<h3>Move this account to a local account</h3>
+            <p>Choose a local account to merge your online data into. You will sign in with its password.</p>
+            ${rows}
+            <div class="acct-row"><button type="button" data-act="create">+ Create a new local account</button></div>`;
+    }
+    overlay.innerHTML = `<div class="acct-switch-box">
+            <button type="button" class="acct-close" data-act="close" aria-label="Close">✕</button>
+            ${pendingNow ? '<p class="acct-note">A merge is waiting for you to finish signing in.</p>' : ""}
+            ${body}
+            <div class="acct-form" hidden></div>
+        </div>`;
+    document.body.appendChild(overlay);
+
+    overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) { overlay.remove(); return; }
+        const btn = e.target.closest("[data-act]");
+        if (!btn) return;
+        const act = btn.dataset.act;
+        if (act === "close") overlay.remove();
+        else if (act === "google" || act === "discord") startMergeLocalIntoOnline(act);
+        else if (act === "pick" || act === "create") showAcctForm(overlay, act === "create", btn.dataset.name || "");
+        else if (act === "submit") submitAcctForm(overlay);
+    });
+}
+
+function showAcctForm(overlay, create, name) {
+    const form = overlay.querySelector(".acct-form");
+    form.hidden = false;
+    form.dataset.create = create ? "1" : "0";
+    form.innerHTML = `<p>${create ? "New local account" : "Local account " + fxEscapeHtml(name)}</p>
+        <input id="acct-user" type="text" placeholder="Username" value="${fxEscapeHtml(name)}" ${create ? "" : "readonly"} autocomplete="username">
+        <input id="acct-pass" type="password" placeholder="Password" autocomplete="current-password">
+        <div class="acct-row"><button type="button" data-act="submit">Merge my online data</button></div>`;
+    form.querySelector(create ? "#acct-user" : "#acct-pass").focus();
+}
+
+async function submitAcctForm(overlay) {
+    if (_acctBusy) return;
+    const form = overlay.querySelector(".acct-form");
+    const create = form.dataset.create === "1";
+    const name = (overlay.querySelector("#acct-user").value || "").trim().toLowerCase();
+    const pass = overlay.querySelector("#acct-pass").value || "";
+    if (!name || !pass) { showToast("Enter a username and password.", "error"); return; }
+    _acctBusy = true;
+    try {
+        showToast("Merging your data...", "info");
+        await mergeOnlineIntoLocal(name, pass, create);
+    } catch (e) {
+        showToast(String(e && e.message || e), "error");
+    } finally {
+        _acctBusy = false;
+    }
+}

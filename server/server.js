@@ -125,59 +125,93 @@ const tokenExpiry = new Map();
 
 console.log("[Momento] Profile file:", PROFILE_FILE);
 
-function loadProfiles() {
-  try {
-    const data = JSON.parse(fs.readFileSync(PROFILE_FILE, "utf8"));
-    if (data.sessionTokens) {
-      Object.entries(data.sessionTokens).forEach(([token, username]) => {
-        tokensMemory.set(token, username);
-        tokenExpiry.set(token, Date.now() + 30 * 24 * 60 * 60 * 1000);
-      });
-    }
-    return data;
-  } catch {
-    
-    const legacyCandidates = [
-      path.join(__dirname, "momento-profiles.json"),
-      path.join(PROFILE_DIR, "momento-profiles.json"),
-    ];
-    for (const leg of legacyCandidates) {
-      try {
-        if (fs.existsSync(leg)) {
-          const data = JSON.parse(fs.readFileSync(leg, "utf8"));
-          if (data && data.users) {
-            try { saveProfiles(data); } catch (e) {}
-            if (data.sessionTokens) {
-              Object.entries(data.sessionTokens).forEach(([token, username]) => {
-                tokensMemory.set(token, username);
-                tokenExpiry.set(token, Date.now() + 30 * 24 * 60 * 60 * 1000);
-              });
-            }
-            
-            try {
-              const archived = leg + ".migrated.bak";
-              if (fs.existsSync(archived)) fs.unlinkSync(archived);
-              fs.renameSync(leg, archived);
-              console.log("[Momento] Migrated accounts from", leg, "→", PROFILE_FILE, "(legacy renamed to .migrated.bak)");
-            } catch (renErr) {
-              try { fs.unlinkSync(leg); } catch (e2) {}
-              console.log("[Momento] Migrated accounts from", leg, "→", PROFILE_FILE, "(legacy removed)");
-            }
-            return data;
-          }
-        }
-      } catch (e) {}
-    }
-    return { users: {}, sessionTokens: {} };
-  }
+let profilesLoadFailed = false;
+
+function tkey(token) {
+  return crypto.createHash("sha256").update(String(token)).digest("hex");
 }
 
+function loadTokensFrom(data) {
+  if (!data || !data.sessionTokens) return;
+  Object.entries(data.sessionTokens).forEach(([stored, username]) => {
+    /* Older files kept raw tokens; hash them so no plain token is kept in memory or on disk. */
+    const key = /^[0-9a-f]{64}$/.test(stored) ? stored : tkey(stored);
+    const saved = Number((data.sessionExpiry && (data.sessionExpiry[key] || data.sessionExpiry[stored])) || 0);
+    const exp = saved || Date.now() + 30 * 24 * 60 * 60 * 1000;
+    if (exp <= Date.now()) return;
+    tokensMemory.set(key, username);
+    tokenExpiry.set(key, exp);
+  });
+}
+
+function loadProfiles() {
+  if (fs.existsSync(PROFILE_FILE)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(PROFILE_FILE, "utf8"));
+      if (!data || typeof data !== "object") throw new Error("users.json is not an object");
+      if (!data.users || typeof data.users !== "object") data.users = {};
+      loadTokensFrom(data);
+      return data;
+    } catch (e) {
+      /* Never treat an unreadable file as empty: a save would overwrite every account. */
+      profilesLoadFailed = true;
+      const copy = PROFILE_FILE + ".unreadable-" + Date.now() + ".bak";
+      try { fs.copyFileSync(PROFILE_FILE, copy); } catch (e2) {}
+      console.error("[Momento] users.json could not be read. Account saves are paused until it is fixed. A copy was kept at " + copy);
+      return { users: {}, sessionTokens: {} };
+    }
+  }
+
+  const legacyCandidates = [
+    path.join(__dirname, "momento-profiles.json"),
+    path.join(PROFILE_DIR, "momento-profiles.json"),
+  ];
+  for (const leg of legacyCandidates) {
+    try {
+      if (fs.existsSync(leg)) {
+        const data = JSON.parse(fs.readFileSync(leg, "utf8"));
+        if (data && data.users) {
+          saveProfiles(data);
+          loadTokensFrom(data);
+          try {
+            const archived = leg + ".migrated.bak";
+            if (fs.existsSync(archived)) fs.unlinkSync(archived);
+            fs.renameSync(leg, archived);
+            console.log("[Momento] Migrated accounts from", leg, "to", PROFILE_FILE, "(legacy renamed to .migrated.bak)");
+          } catch (renErr) {
+            try { fs.unlinkSync(leg); } catch (e2) {}
+            console.log("[Momento] Migrated accounts from", leg, "to", PROFILE_FILE, "(legacy removed)");
+          }
+          return data;
+        }
+      }
+    } catch (e) {}
+  }
+  return { users: {}, sessionTokens: {} };
+}
+
+/* Writes to a temp file and renames it, so a crash mid-write can't leave a broken file.
+   Returns false instead of throwing, so request handlers can answer with an error. */
 function saveProfiles(db) {
+  if (profilesLoadFailed) {
+    console.error("[Momento] refused to save accounts: users.json could not be read at startup");
+    return false;
+  }
   try {
     fs.mkdirSync(path.dirname(PROFILE_FILE), { recursive: true });
   } catch (e) {}
   db.sessionTokens = Object.fromEntries(tokensMemory);
-  fs.writeFileSync(PROFILE_FILE, JSON.stringify(db, null, 2), "utf8");
+  db.sessionExpiry = Object.fromEntries(tokenExpiry);
+  const tmp = PROFILE_FILE + ".tmp";
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 2), "utf8");
+    fs.renameSync(tmp, PROFILE_FILE);
+    return true;
+  } catch (e) {
+    console.error("[Momento] could not save accounts:", e.message);
+    try { fs.unlinkSync(tmp); } catch (e2) {}
+    return false;
+  }
 }
 
 function hasUserData(d) {
@@ -194,6 +228,7 @@ function hasUserData(d) {
   if (Number(d.streak) > 0) return true;
   if (Number(d.totalTasksCompleted) > 0) return true;
   if (Number(d.crateKeys) > 0) return true;
+  if (typeof d.recurringRoutine === "string" && d.recurringRoutine) return true;
   if (Array.isArray(d.todos) && d.todos.length > 0) return true;
   if (countBlocks(d.schedules) > 0) return true;
   if (Array.isArray(d.rewardsUnlocked) && d.rewardsUnlocked.length > 0) return true;
@@ -232,7 +267,7 @@ function readBody(req) {
     let data = "";
     req.on("data", (c) => {
       data += c;
-      if (data.length > 2e6) {
+      if (data.length > 20e6) {
         reject(new Error("body too large"));
         req.destroy();
       }
@@ -256,7 +291,7 @@ const PIPED_INSTANCES = [
   "https://pipedapi.syncpundit.io",
 ];
 
-function fetchJson(url, timeoutMs = 12000) {
+function fetchJson(url, timeoutMs = 12000, depth = 0) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const lib = u.protocol === "https:" ? https : http;
@@ -268,7 +303,11 @@ function fetchJson(url, timeoutMs = 12000) {
       },
       (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          fetchJson(res.headers.location, timeoutMs).then(resolve).catch(reject);
+          if (depth >= 5) { reject(new Error("too many redirects")); return; }
+          let next;
+          try { next = new URL(res.headers.location, url); } catch (e) { reject(new Error("bad redirect")); return; }
+          if (next.protocol !== "https:") { reject(new Error("redirect to a non-HTTPS address refused")); return; }
+          fetchJson(next.href, timeoutMs, depth + 1).then(resolve).catch(reject);
           return;
         }
         let data = "";
@@ -314,11 +353,23 @@ function pickBestAudio(audioStreams) {
   return scored[0] ? scored[0].s : null;
 }
 
+const CORS_ORIGINS = ["http://tauri.localhost", "https://tauri.localhost", "tauri://localhost", "http://127.0.0.1:8787", "http://localhost:8787"];
+
+function allowOrigin(res) {
+  const origin = (res.req && res.req.headers && res.req.headers.origin) || "";
+  return CORS_ORIGINS.includes(origin) ? origin : CORS_ORIGINS[0];
+}
+
+function isLoopback(req) {
+  const addr = (req.socket && req.socket.remoteAddress) || "";
+  return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
+}
+
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Origin": allowOrigin(res),
     "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Content-Length": Buffer.byteLength(body),
@@ -497,7 +548,7 @@ function createHandler() {
   return async (req, res) => {
     if (req.method === "OPTIONS") {
       res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Origin": allowOrigin(res),
         "Access-Control-Allow-Methods": "GET, POST, PUT, OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type, Authorization",
       });
@@ -506,9 +557,12 @@ function createHandler() {
     }
     const u = new URL(req.url, "http://127.0.0.1");
 
+    if ((u.pathname.startsWith("/api/offline-sync") || u.pathname.startsWith("/api/device-config")) && !isLoopback(req)) {
+      return sendJson(res, 403, { error: "Only available on this computer" });
+    }
     if (u.pathname === "/api/device-config" && req.method === "GET") {
       const cfg = readDeviceConfig();
-      res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+      res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": allowOrigin(res) });
       res.end(JSON.stringify(cfg));
       return;
     }
@@ -517,7 +571,7 @@ function createHandler() {
         const current = readDeviceConfig();
         const next = Object.assign({}, current, body && typeof body === "object" ? body : {});
         const saved = writeDeviceConfig(next);
-        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" });
+        res.writeHead(200, { "Content-Type": "application/json", "Access-Control-Allow-Origin": allowOrigin(res) });
         res.end(JSON.stringify(saved));
       }).catch((e) => {
         res.writeHead(400, { "Content-Type": "application/json" });
@@ -527,7 +581,7 @@ function createHandler() {
     }
     if (u.pathname === "/api/device-config" && req.method === "OPTIONS") {
       res.writeHead(204, {
-        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Origin": allowOrigin(res),
         "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
         "Access-Control-Allow-Headers": "Content-Type"
       });
@@ -704,11 +758,11 @@ function createHandler() {
           data: null,
           created: Date.now()
         };
-        saveProfiles(db);
+        if (!saveProfiles(db)) return sendJson(res, 503, { error: "Accounts are paused. users.json could not be read on the server." });
         const token = makeToken();
-        tokensMemory.set(token, username);
-        tokenExpiry.set(token, Date.now() + 30 * 24 * 60 * 60 * 1000);
-        saveProfiles(db);
+        tokensMemory.set(tkey(token), username);
+        tokenExpiry.set(tkey(token), Date.now() + 30 * 24 * 60 * 60 * 1000);
+        if (!saveProfiles(db)) return sendJson(res, 503, { error: "Accounts are paused. users.json could not be read on the server." });
         return sendJson(res, 200, { token, username, data: null });
       }
 
@@ -723,18 +777,20 @@ function createHandler() {
           return sendJson(res, 401, { error: "Wrong password" });
         }
         const token = makeToken();
-        tokensMemory.set(token, username);
-        tokenExpiry.set(token, Date.now() + 30 * 24 * 60 * 60 * 1000);
+        tokensMemory.set(tkey(token), username);
+        tokenExpiry.set(tkey(token), Date.now() + 30 * 24 * 60 * 60 * 1000);
         const db2 = loadProfiles();
         db2.sessionTokens = Object.fromEntries(tokensMemory);
-        saveProfiles(db2);
+        if (!saveProfiles(db2)) return sendJson(res, 503, { error: "Accounts are paused. users.json could not be read on the server." });
         return sendJson(res, 200, { token, username, data: user.data || null });
       }
 
       if (u.pathname === "/api/auth/data" && (req.method === "GET" || req.method === "PUT")) {
         const auth = String(req.headers.authorization || "");
         const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
-        const username = tokensMemory.get(token);
+        const tokenNow = tkey(token);
+        const sessionExp = tokenExpiry.get(tokenNow) || 0;
+        const username = sessionExp > Date.now() ? tokensMemory.get(tokenNow) : undefined;
         if (!username) return sendJson(res, 401, { error: "Not logged in" });
         const db = loadProfiles();
         const user = db.users[username];
@@ -752,7 +808,7 @@ function createHandler() {
 
         user.data = incoming;
         user.updated = Date.now();
-        saveProfiles(db);
+        if (!saveProfiles(db)) return sendJson(res, 503, { error: "Accounts are paused. users.json could not be read on the server." });
         return sendJson(res, 200, { ok: true });
       }
 
@@ -832,7 +888,10 @@ function createHandler() {
       }
 
       const publicDir = path.join(__dirname, "..");
-      let filePath = path.join(publicDir, u.pathname === "/" ? "index.html" : u.pathname);
+      const staticPath = u.pathname === "/" ? "/index.html" : u.pathname;
+      const staticOk = /^\/(index\.html|style\.css)$/.test(staticPath) || /^\/(src|data|assets)\/[^\\]+$/.test(staticPath);
+      if (!staticOk || staticPath.includes("..")) return sendJson(res, 404, { error: "Page not found" });
+      let filePath = path.join(publicDir, staticPath);
 
       fs.readFile(filePath, (err, content) => {
         if (err) {
@@ -884,7 +943,7 @@ function createHandler() {
   };
 }
 
-function startMusicServer(port = DEFAULT_PORT, host = process.env.HOST || "0.0.0.0") {
+function startMusicServer(port = DEFAULT_PORT, host = process.env.HOST || "127.0.0.1") {
   return new Promise((resolve, reject) => {
     const server = http.createServer(createHandler());
     server.once("error", reject);
@@ -902,7 +961,7 @@ module.exports = { startMusicServer, createHandler };
 
 if (require.main === module) {
   const port = Number(process.env.PORT) || DEFAULT_PORT;
-  const host = process.env.HOST || "0.0.0.0";
+  const host = process.env.HOST || "127.0.0.1";
   startMusicServer(port, host).then(({ port, host }) => {
     console.log("\n🎵 Momento Music Backend");
     console.log("   listening on " + host + ":" + port + "\n");
