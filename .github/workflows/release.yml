@@ -21,7 +21,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "20"
           registry-url: "https://registry.npmjs.org"
 
       - name: Configure npm registry
@@ -37,7 +37,10 @@ jobs:
         env:
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
         run: |
-          npm ci --registry=https://registry.npmjs.org/ || npm install --registry=https://registry.npmjs.org/
+          npm ci --registry=https://registry.npmjs.org/
+
+      - name: Run tests
+        run: npm test
 
       - name: Version from tag
         id: ver
@@ -51,7 +54,7 @@ jobs:
 
       - name: Prepare release notes
         shell: bash
-        run: node scripts/prepare-release-notes.js "${{ steps.ver.outputs.version }}"
+        run: node scripts/sync-changelog.js
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -68,7 +71,7 @@ jobs:
           npx pkg server/server.js --targets node20-win-x64 --output src-tauri/binaries/momento-server-x86_64-pc-windows-msvc.exe
 
       - name: Build and publish Momento (Tauri)
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
