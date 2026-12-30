@@ -1,6 +1,6 @@
 [package]
 name = "momento"
-version = "10.3.4"
+version = "10.3.5"
 description = "Momento"
 edition = "2021"
 

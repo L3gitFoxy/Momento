@@ -7774,6 +7774,7 @@ function rebuildLocalOrder(first, avoid) {
     }
     _localOrder = first != null && ids.includes(first) ? [first, ...rest] : rest;
     _localPos = 0;
+    try { renderLocalTrackList(); } catch (e) {}
 }
 
 /* Keep the order in step with the library: drop removed tracks, add new ones at random spots after the current one. */
@@ -7791,10 +7792,20 @@ function syncLocalOrder() {
     if (cur >= 0) _localPos = cur;
 }
 
+/* Library indexes in the order the list is shown: the play order while shuffle is on. */
+function localDisplayOrder() {
+    if (_localShuffle && _localTracks.length) {
+        syncLocalOrder();
+        return _localOrder.map(id => _localTracks.findIndex(t => t.id === id)).filter(i => i >= 0);
+    }
+    return _localTracks.map((_, i) => i);
+}
+
 function toggleLocalShuffle() {
     _localShuffle = !_localShuffle;
     if (_localShuffle) rebuildLocalOrder(currentLocalId(), null);
     updateLocalShuffleButton();
+    try { renderLocalTrackList(); } catch (e) {}
     try { showToast(_localShuffle ? "🔀 Shuffle on, the whole library is reshuffled" : "Shuffle off", "info"); } catch (e) {}
 }
 
@@ -8677,7 +8688,7 @@ function renderLocalTrackList() {
         list.innerHTML = `<li class="music-track-label">No tracks yet, add some files</li>`;
         return;
     }
-    list.innerHTML = _localTracks.map((t, i) => `
+    list.innerHTML = localDisplayOrder().map(i => { const t = _localTracks[i]; return `
         <li class="local-track-item ${_localPlaying && _localIndex === i ? "playing" : ""}">
             <span class="local-track-name" title="${t.name.replace(/"/g, "")}">${t.name.replace(/[<>]/g, "")}</span>
             <div class="local-track-actions">
@@ -8685,7 +8696,7 @@ function renderLocalTrackList() {
                 <button type="button" class="btn-danger btn-sm" onclick="removeLocalTrack(${i})" title="Remove">✕</button>
             </div>
         </li>
-    `).join("");
+    `; }).join("");
 }
 
 async function loadLocalTracks(event) {
@@ -12399,7 +12410,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "10.3.4";
+const CHANGELOG_VERSION = "10.3.5";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -14747,7 +14758,7 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    var FALLBACK = "10.3.4";
+    var FALLBACK = "10.3.5";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");

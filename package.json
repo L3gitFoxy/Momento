@@ -1,6 +1,6 @@
 {
   "name": "momento",
-  "version": "10.3.4",
+  "version": "10.3.5",
   "description": "Momento \u2014 offline-first gamified schedule app with optional google sync",
   "scripts": {
     "start": "tauri dev",

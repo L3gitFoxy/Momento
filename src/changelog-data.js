@@ -1,4 +1,8 @@
 /* Generated from docs/CHANGELOG.md by scripts/sync-changelog.js. Edit that file instead. */
+const CHANGELOG_10_3_5 = [
+    "The library list shows the shuffled order, so you can see the whole library reshuffle"
+];
+
 const CHANGELOG_10_3_4 = [
     "The volume slider no longer jumps. The slider sets the player's own volume and the volume mixer scales it, so the slider stays under your mouse while you drag",
     "The volume mixer can't push music past the browser's maximum. Settings above 100% give a louder result only up to full volume",
@@ -128,6 +132,7 @@ const CHANGELOG_9_4_1 = [
 ];
 
 window.MOMENTO_CHANGELOG_LISTS = [
+    ["10.3.5", CHANGELOG_10_3_5],
     ["10.3.4", CHANGELOG_10_3_4],
     ["10.3.3", CHANGELOG_10_3_3],
     ["10.3.2", CHANGELOG_10_3_2],
