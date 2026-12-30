@@ -7730,6 +7730,9 @@ function closeWeeklyReview() {
 
 let _musicVolume = 0.4;
 
+// The now-playing slider (0 to 100). The mixer's music setting scales it.
+let _playerVolPct = 40;
+
 let _streamPlaying = false;
 
 let _localTracks = [];
@@ -7741,13 +7744,58 @@ let _localPlaying = false;
 let _localRepeat = false;
 
 let _localShuffle = false;
-let _localShuffleQueue = [];
+
+/* Shuffle covers the whole library. _localOrder holds track ids in play order,
+   and _localPos is where the current track sits in that order. */
+let _localOrder = [];
+let _localPos = 0;
+
+function shuffledCopy(list) {
+    const a = list.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+}
+
+function currentLocalId() {
+    const t = _localTracks[_localIndex];
+    return t ? t.id : null;
+}
+
+/* Shuffle the whole library into a new order. The track named in `first` goes to the top.
+   `avoid` is kept off the top, so a reshuffle never starts with the track that just ended. */
+function rebuildLocalOrder(first, avoid) {
+    const ids = _localTracks.map(t => t.id);
+    const rest = shuffledCopy(ids.filter(id => id !== first));
+    if (first == null && avoid != null && rest.length > 1 && rest[0] === avoid) {
+        [rest[0], rest[1]] = [rest[1], rest[0]];
+    }
+    _localOrder = first != null && ids.includes(first) ? [first, ...rest] : rest;
+    _localPos = 0;
+}
+
+/* Keep the order in step with the library: drop removed tracks, add new ones at random spots after the current one. */
+function syncLocalOrder() {
+    const ids = _localTracks.map(t => t.id);
+    const have = new Set(ids);
+    _localOrder = _localOrder.filter(id => have.has(id));
+    _localPos = Math.max(0, Math.min(_localPos, _localOrder.length - 1));
+    const known = new Set(_localOrder);
+    for (const id of shuffledCopy(ids.filter(id => !known.has(id)))) {
+        const at = _localPos + 1 + Math.floor(Math.random() * (_localOrder.length - _localPos));
+        _localOrder.splice(at, 0, id);
+    }
+    const cur = _localOrder.indexOf(currentLocalId());
+    if (cur >= 0) _localPos = cur;
+}
 
 function toggleLocalShuffle() {
     _localShuffle = !_localShuffle;
-    _localShuffleQueue = [];
+    if (_localShuffle) rebuildLocalOrder(currentLocalId(), null);
     updateLocalShuffleButton();
-    try { showToast(_localShuffle ? "🔀 Shuffle on" : "Shuffle off", "info"); } catch (e) {}
+    try { showToast(_localShuffle ? "🔀 Shuffle on, the whole library is reshuffled" : "Shuffle off", "info"); } catch (e) {}
 }
 
 function updateLocalShuffleButton() {
@@ -7760,27 +7808,43 @@ function updateLocalShuffleButton() {
     } catch (e) {}
 }
 
-/* Index of the track to play after the current one, or null to stop. */
+/* Index of the track after the current one, or null when playback should stop. */
 function nextLocalIndex() {
     const n = _localTracks.length;
     if (!n) return null;
     if (_localShuffle) {
-        if (!_localShuffleQueue.length) {
-            if (!_localRepeat && _localShuffleQueue.length === 0 && _localShuffleCycleDone) return null;
-            _localShuffleQueue = [];
-            for (let i = 0; i < n; i++) if (i !== _localIndex) _localShuffleQueue.push(i);
-            for (let i = _localShuffleQueue.length - 1; i > 0; i--) {
-                const j = Math.floor(Math.random() * (i + 1));
-                [_localShuffleQueue[i], _localShuffleQueue[j]] = [_localShuffleQueue[j], _localShuffleQueue[i]];
-            }
-            _localShuffleCycleDone = !_localRepeat;
+        syncLocalOrder();
+        let p = _localPos + 1;
+        if (p >= _localOrder.length) {
+            if (!_localRepeat) return null;
+            rebuildLocalOrder(null, currentLocalId());
+            p = 0;
         }
-        return _localShuffleQueue.length ? _localShuffleQueue.shift() : null;
+        _localPos = p;
+        return _localTracks.findIndex(t => t.id === _localOrder[p]);
     }
     if (_localIndex < n - 1) return _localIndex + 1;
     return _localRepeat ? 0 : null;
 }
-let _localShuffleCycleDone = false;
+
+/* Index of the track before the current one, or null when there is none. */
+function prevLocalIndex() {
+    const n = _localTracks.length;
+    if (!n) return null;
+    if (_localShuffle) {
+        syncLocalOrder();
+        let p = _localPos - 1;
+        if (p < 0) {
+            if (!_localRepeat) return null;
+            p = _localOrder.length - 1;
+        }
+        _localPos = p;
+        return _localTracks.findIndex(t => t.id === _localOrder[p]);
+    }
+    if (_localIndex > 0) return _localIndex - 1;
+    return _localRepeat ? n - 1 : null;
+}
+
 
 function toggleLocalRepeat() {
     _localRepeat = !_localRepeat;
@@ -7820,18 +7884,24 @@ function closeMusicPage() {
 
 function toggleMusicDock() { openMusicPage(); }
 
+/* The slider is the player's own volume. The mixer's music setting scales it.
+   Browsers cap audio volume at 1, so the final value is clamped to 0 to 1. */
 function setMusicVolume(val) {
+    const v = Number(val);
+    if (Number.isFinite(v)) _playerVolPct = Math.max(0, Math.min(100, v));
+    applyMusicVolume();
+}
+
+function applyMusicVolume() {
     const s = getAppSettings();
-    const musicPct = (s && s.volumes && s.volumes.music != null) ? Number(s.volumes.music) : 100;
-    const pct = Math.max(0, Math.min(500, Number(val)));
-    _musicVolume = Math.max(0, (pct / 100) * (musicPct / 100));
+    const mixRaw = (s && s.volumes && s.volumes.music != null) ? Number(s.volumes.music) : 100;
+    const mixPct = Number.isFinite(mixRaw) ? mixRaw : 100;
+    _musicVolume = Math.max(0, Math.min(1, (_playerVolPct / 100) * (mixPct / 100)));
     ["stream-audio", "local-audio"].forEach(id => {
         const a = document.getElementById(id);
         if (a) a.volume = _musicVolume;
     });
     setYouTubePlayerVolume(_musicVolume);
-    const npVol = document.getElementById("np-volume");
-    if (npVol) npVol.value = Math.round(_musicVolume * 100);
 }
 
 function isBlockingOverlayOpen() {
@@ -8638,21 +8708,41 @@ async function loadLocalTracks(event) {
     event.target.value = "";
 }
 
-function playLocalByIndex(i) {
+function playLocalByIndex(i, opts) {
     if (i < 0 || i >= _localTracks.length) return;
     const audio = document.getElementById("local-audio");
     if (!audio) return;
-    if (_localPlaying && _localIndex === i) {
-        audio.pause();
-        _localPlaying = false;
-        updateNpPlayBtn();
-        renderLocalTrackList();
+    const force = !!(opts && opts.force);
+    const track = _localTracks[i];
+
+    // Same track from the play button: pause it, or resume where it stopped.
+    if (!force && _localIndex === i && audio.getAttribute("src")) {
+        if (!audio.paused) {
+            audio.pause();
+            _localPlaying = false;
+            updateNpPlayBtn();
+            renderLocalTrackList();
+            return;
+        }
+        stopStream();
+        audio.play().then(() => {
+            _localPlaying = true;
+            _npSource = "local";
+            updateNpPlayBtn();
+            renderLocalTrackList();
+        }).catch(err => reportLocalPlayError(err, track));
         return;
     }
+
     stopStream();
     _localIndex = i;
-    const track = _localTracks[i];
+    if (_localShuffle) {
+        syncLocalOrder();
+        const p = _localOrder.indexOf(track.id);
+        if (p >= 0) _localPos = p;
+    }
     if (!track.url && track.blob) track.url = URL.createObjectURL(track.blob);
+    wireLocalAudio(audio);
     audio.src = track.url;
     audio.volume = _musicVolume;
     audio.play().then(() => {
@@ -8661,19 +8751,39 @@ function playLocalByIndex(i) {
         showNowPlaying(track.name, track.artist || "Local file", "local");
         updateNpPlayBtn();
         renderLocalTrackList();
-    }).catch(err => {
-        console.error(err);
-        showToast("Couldn't play that file", "warn");
-    });
-    audio.onended = () => {
+    }).catch(err => reportLocalPlayError(err, track));
+}
+
+function reportLocalPlayError(err, track) {
+    // A play cut short by picking another track is not a failure.
+    if (err && err.name === "AbortError") return;
+    _localPlaying = false;
+    updateNpPlayBtn();
+    renderLocalTrackList();
+    console.error(err);
+    try { showToast(`Couldn't play "${track.name}"`, "warn"); } catch (e) {}
+}
+
+/* Attach the end-of-track and error handlers once per audio element. */
+function wireLocalAudio(audio) {
+    if (audio._momentoWired) return;
+    audio._momentoWired = true;
+    const advance = () => {
         const next = nextLocalIndex();
         if (next !== null) {
-            playLocalByIndex(next);
+            playLocalByIndex(next, { force: true });
         } else {
             _localPlaying = false;
             updateNpPlayBtn();
             renderLocalTrackList();
         }
+    };
+    audio.onended = advance;
+    audio.onerror = () => {
+        if (!audio.getAttribute("src")) return; // the source was cleared on purpose
+        const bad = _localTracks[_localIndex];
+        try { showToast(`Skipped "${bad ? bad.name : "a track"}", it can't be played`, "warn"); } catch (e) {}
+        advance();
     };
 }
 
@@ -8692,6 +8802,8 @@ async function removeLocalTrack(i) {
     try { if (track.url) URL.revokeObjectURL(track.url); } catch (e) {}
     await deleteTrackFromDB(track.id);
     _localTracks.splice(i, 1);
+    // Keep pointing at the same track: a removal above it shifts its index down.
+    if (i < _localIndex) _localIndex--;
     if (_localIndex >= _localTracks.length) _localIndex = Math.max(0, _localTracks.length - 1);
     renderLocalTrackList();
 }
@@ -8704,11 +8816,45 @@ function stopLocalPlay() {
     renderLocalTrackList();
 }
 
-function nextLocalTrack(auto) {
+function nextLocalTrack() {
     if (!_localTracks.length) return;
-    const next = (_localIndex + 1) % _localTracks.length;
-    playLocalByIndex(next);
+    const next = nextLocalIndex();
+    if (next === null) {
+        stopLocalPlay();
+        try { showToast("End of playlist", "info"); } catch (e) {}
+        return;
+    }
+    playLocalByIndex(next, { force: true });
 }
+
+function previousLocalTrack() {
+    if (!_localTracks.length) return;
+    const audio = document.getElementById("local-audio");
+    if (!audio || !audio.getAttribute("src")) {
+        // Nothing has played yet, so start the library from the top.
+        if (_localShuffle) {
+            rebuildLocalOrder(null, null);
+            playLocalByIndex(_localTracks.findIndex(t => t.id === _localOrder[0]), { force: true });
+        } else {
+            playLocalByIndex(0, { force: true });
+        }
+        return;
+    }
+    // Past the first few seconds, the previous button restarts the current track.
+    if (audio.currentTime > 3) {
+        audio.currentTime = 0;
+        return;
+    }
+    const prev = prevLocalIndex();
+    if (prev === null) {
+        audio.currentTime = 0;
+        return;
+    }
+    playLocalByIndex(prev, { force: true });
+}
+
+function npNextTrack() { if (_npSource === "local") nextLocalTrack(); }
+function npPrevTrack() { if (_npSource === "local") previousLocalTrack(); }
 
 function closeProgressPanel() {
     setTimeout(updateNowPlayingVisibility, 50);
@@ -12253,7 +12399,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "10.3.3";
+const CHANGELOG_VERSION = "10.3.4";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -13831,22 +13977,7 @@ function applyVolumesToRuntime(s) {
         window._voiceVolume = Math.max(0, (Number(v.voice) || 100) / 100);
     } catch (e) { window._voiceVolume = 1; }
 
-    try {
-        const musicPct = (s.volumes && s.volumes.music != null) ? Number(s.volumes.music) : 100;
-        
-        const base = 0.4;
-        _musicVolume = Math.max(0, base * (musicPct / 100));
-        if (typeof setMusicVolume === "function") {
-            
-        }
-        ["stream-audio", "local-audio"].forEach((id) => {
-            const a = document.getElementById(id);
-            if (a) a.volume = _musicVolume;
-        });
-        if (typeof setYouTubePlayerVolume === "function") setYouTubePlayerVolume(_musicVolume);
-        const npVol = document.getElementById("np-volume");
-        if (npVol) npVol.value = Math.round(musicPct);
-    } catch (e) {}
+    try { applyMusicVolume(); } catch (e) {}
 }
 
 const _SETTINGS_SECRET_FIELDS = ["personalApiKey", "personalApiUrl", "personalApiModel"];
@@ -14616,7 +14747,7 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    var FALLBACK = "10.3.3";
+    var FALLBACK = "10.3.4";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");

@@ -11,7 +11,7 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E🗓️%3C/text%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     
-    <link rel="stylesheet" href="./style.css?v=10.3.3">
+    <link rel="stylesheet" href="./style.css?v=10.3.4">
 </head>
 
 <body>
@@ -520,6 +520,8 @@
                     <div class="music-local-row">
                         <input type="file" id="local-audio-input" accept="audio/*" multiple hidden onchange="loadLocalTracks(event)">
                         <button type="button" class="btn-info" onclick="document.getElementById('local-audio-input').click()">+ Add files</button>
+                        <button type="button" class="btn-info btn-skip" onclick="previousLocalTrack()" title="Previous track" aria-label="Previous track"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2" y="3" width="2" height="10" fill="currentColor"/><path d="M13 3 L13 13 L5 8 Z" fill="currentColor"/></svg></button>
+                        <button type="button" class="btn-info btn-skip" onclick="nextLocalTrack()" title="Next track" aria-label="Next track"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 3 L3 13 L11 8 Z" fill="currentColor"/><rect x="12" y="3" width="2" height="10" fill="currentColor"/></svg></button>
                         <button type="button" id="local-repeat-btn" class="btn-info" onclick="toggleLocalRepeat()" title="Loop the library: when the last track ends, start again from the first" aria-pressed="false">🔁 Repeat: off</button>
                         <button type="button" id="local-shuffle-btn" class="btn-info" onclick="toggleLocalShuffle()" title="Play the library in a random order" aria-pressed="false">🔀 Shuffle: off</button>
                     </div>
@@ -543,7 +545,9 @@
             <div class="np-time"><span id="np-current">0:00</span> / <span id="np-duration">0:00</span></div>
         </div>
         <div class="np-controls">
+            <button type="button" class="np-skip" onclick="npPrevTrack()" title="Previous track" aria-label="Previous track"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2" y="3" width="2" height="10" fill="currentColor"/><path d="M13 3 L13 13 L5 8 Z" fill="currentColor"/></svg></button>
             <button type="button" id="np-play-btn" onclick="toggleNowPlaying()" title="Play/Pause">▶</button>
+            <button type="button" class="np-skip" onclick="npNextTrack()" title="Next track" aria-label="Next track"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 3 L3 13 L11 8 Z" fill="currentColor"/><rect x="12" y="3" width="2" height="10" fill="currentColor"/></svg></button>
             <button type="button" id="np-loop-btn" class="np-loop-btn" onclick="toggleMusicLoop()" title="Repeat track">🔁</button>
             <input type="range" id="np-volume" min="0" max="100" value="40" oninput="setMusicVolume(this.value)" title="Volume">
             <button type="button" class="np-open" id="np-music-open" title="Open music">♫</button>
@@ -837,9 +841,9 @@
     <div id="momento-version-watermark" class="momento-version-watermark" aria-hidden="true">v…</div>
 
     <script src="./src/tauri-shim.js"></script>
-    <script src="./src/changelog-data.js?v=10.3.3"></script>
-    <script src="./src/script.js?v=10.3.3"></script>
-    <script src="./src/ai-chatbot.js?v=10.3.3"></script>
+    <script src="./src/changelog-data.js?v=10.3.4"></script>
+    <script src="./src/script.js?v=10.3.4"></script>
+    <script src="./src/ai-chatbot.js?v=10.3.4"></script>
 
     <div id="tutorial-overlay" class="tutorial-overlay hidden" aria-hidden="true">
         <div class="tutorial-backdrop" id="tutorial-backdrop"></div>

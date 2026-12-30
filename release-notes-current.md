@@ -1,11 +1,13 @@
-# Momento v10.3.3
+# Momento v10.3.4
 
 ### For you
-* **Merging local data is now confirmed first.** When you move a local account online, Momento shows the online account you signed in to and waits for you to confirm before merging anything
-* Bug fixes and stability improvements
+* **The volume slider no longer jumps.** The slider sets the player's own volume and the volume mixer scales it, so the slider stays under your mouse while you drag
+* **The volume mixer can't push music past the browser's maximum.** Settings above 100% give a louder result only up to full volume
+* **Music no longer stops.** A volume setting that was too high used to halt playback until you restarted the app
+* **Pause and resume.** The play button picks a paused song up where it stopped, instead of starting it over
+* **Skipped tracks.** A file that can't be played is skipped with a message, and the library keeps going
+* **Shuffle reworked.** Shuffle mixes the whole library into a new order and plays it top to bottom. With repeat on, the library is reshuffled at the end of each pass
+* **Next and previous buttons.** They sit in the library and in the now-playing bar. Previous restarts the song if you are more than 3 seconds in
 
-### Security and maintenance
-* The cloud sync library is pinned to an exact version and checked with an integrity hash, so the app only runs the exact file that was reviewed
-* The release build uses a pinned build action, so a change upstream cannot alter release builds
-* The test suite runs with `npm test`, and the tests now check that every synced field is saved and loaded
-* Version numbers, cache markers and the changelog are updated together
+### Fixes
+* Removing a track above the one playing no longer points the player at the wrong track
