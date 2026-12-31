@@ -180,7 +180,7 @@ async function supabaseSignInWithProvider(provider) {
     }
     if (!supabaseClient) {
         showToast("Loading authentication... please wait", "info");
-        setTimeout(() => supabaseSignInWithProvider(provider), 500);
+        setTimeout(() => supabaseSignInWithProvider(provider), 250);
         return;
     }
 
@@ -2831,6 +2831,7 @@ function shouldSkipRemoteSave(payloadObj) {
 }
 
 async function saveData(isLoad) {
+    try { updateQuestsBadge(); } catch (e) {}
     try {
         const storeKey = currentUser ? ("momento_user_data_" + currentUser) : STORAGE_KEY;
         if (!isMeaningfulAppData(data)) {
@@ -8736,12 +8737,11 @@ function playLocalByIndex(i, opts) {
             return;
         }
         stopStream();
-        audio.play().then(() => {
-            _localPlaying = true;
-            _npSource = "local";
-            updateNpPlayBtn();
-            renderLocalTrackList();
-        }).catch(err => reportLocalPlayError(err, track));
+        _localPlaying = true;
+        _npSource = "local";
+        updateNpPlayBtn();
+        renderLocalTrackList();
+        audio.play().catch(err => reportLocalPlayError(err, track));
         return;
     }
 
@@ -8756,13 +8756,12 @@ function playLocalByIndex(i, opts) {
     wireLocalAudio(audio);
     audio.src = track.url;
     audio.volume = _musicVolume;
-    audio.play().then(() => {
-        _localPlaying = true;
-        _npSource = "local";
-        showNowPlaying(track.name, track.artist || "Local file", "local");
-        updateNpPlayBtn();
-        renderLocalTrackList();
-    }).catch(err => reportLocalPlayError(err, track));
+    _localPlaying = true;
+    _npSource = "local";
+    showNowPlaying(track.name, track.artist || "Local file", "local");
+    updateNpPlayBtn();
+    renderLocalTrackList();
+    audio.play().catch(err => reportLocalPlayError(err, track));
 }
 
 function reportLocalPlayError(err, track) {
@@ -12410,7 +12409,7 @@ window.applyCrateChime = applyCrateChime;
 window.activateCrateCosmetic = activateCrateCosmetic;
 
 const DEVICE_CONFIG_LS_KEY = "Momento_deviceConfig_v1";
-const CHANGELOG_VERSION = "10.3.5";
+const CHANGELOG_VERSION = "10.3.6";
 
 const DEFAULT_DEVICE_CONFIG = {
     openedFirstTime: true,
@@ -13742,7 +13741,9 @@ WHEN YOU ANSWER:
 • If the user asks about their day, their blocks, what is next or what they planned - that is the MAIN SCREEN data, never the calendar.
 • If they ask about exams, meetings, birthdays or reminders - that is the CALENDAR.
 • Keep answers to the actual screen the question is about, and say which screen you mean when it could be ambiguous.
-• Never invent blocks, events or times that are not in their data.`;
+• Never invent blocks, events or times that are not in their data.
+
+${AI_ACTION_RULES}`;
 
 const DEFAULT_APP_SETTINGS = {
     aiMode: "online-first",
@@ -13797,11 +13798,29 @@ function getAppSettings() {
     return window._appSettings;
 }
 
+// Fingerprint of the default prompt that older builds saved. A saved copy of it counts as "not customised".
+const LEGACY_DEFAULT_PROMPT_HASH = 2538478138;
+
+function promptFingerprint(text) {
+    let h = 5381;
+    for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+    return h >>> 0;
+}
+
+function isStockSystemPrompt(text) {
+    const t = String(text || "").trim();
+    if (!t) return true;
+    if (t === DEFAULT_SYSTEM_PROMPT.trim()) return true;
+    return promptFingerprint(t) === LEGACY_DEFAULT_PROMPT_HASH;
+}
+
 function getEffectiveSystemPrompt() {
     const s = getAppSettings();
-    const custom = (s.systemPrompt || "").trim();
+    const custom = isStockSystemPrompt(s.systemPrompt) ? "" : String(s.systemPrompt).trim();
     const base = custom || DEFAULT_SYSTEM_PROMPT;
-    return base + "\n\n" + buildCapabilityReference() + "\n\n" + AI_ACTION_RULES;
+    // The default already contains the action list. A custom prompt gets it appended.
+    const actions = base.includes("HOW TO ACT IN THE APP") ? "" : AI_ACTION_RULES;
+    return base + "\n\n" + buildCapabilityReference() + "\n\n" + actions;
 }
 
 const AI_CONTEXT_KEY = "MOMENTO_AI_CONTEXT";
@@ -13941,7 +13960,7 @@ function readSettingsFromUi() {
         autoBackupIntervalUnit: ((document.getElementById("set-auto-backup-interval-unit") || {}).value === "weeks" || (document.getElementById("set-auto-backup-interval-unit") || {}).value === "months") ? (document.getElementById("set-auto-backup-interval-unit") || {}).value : "days",
         autoBackupRetentionDays: Math.max(1, Number((document.getElementById("set-auto-backup-retention") || {}).value) || 30),
         autoBackupRetentionUnit: ((document.getElementById("set-auto-backup-retention-unit") || {}).value === "weeks" || (document.getElementById("set-auto-backup-retention-unit") || {}).value === "months") ? (document.getElementById("set-auto-backup-retention-unit") || {}).value : "days",
-        systemPrompt: ((document.getElementById("set-system-prompt") || {}).value || ""),
+        systemPrompt: isStockSystemPrompt((document.getElementById("set-system-prompt") || {}).value || "") ? "" : ((document.getElementById("set-system-prompt") || {}).value || ""),
         volumes: {
             complete: vol("vol-complete"),
             levelup: vol("vol-levelup"),
@@ -14171,7 +14190,7 @@ function populateAppSettingsUi() {
     const ctxBox = document.getElementById("set-allow-ai-context");
     if (ctxBox) ctxBox.checked = !!s.allowAiContext;
     updateAiContextUi();
-    if (prompt) prompt.value = (s.systemPrompt && s.systemPrompt.trim()) ? s.systemPrompt : DEFAULT_SYSTEM_PROMPT;
+    if (prompt) prompt.value = isStockSystemPrompt(s.systemPrompt) ? DEFAULT_SYSTEM_PROMPT : s.systemPrompt;
     const vols = s.volumes || {};
     ["complete", "levelup", "down", "transition", "crate", "music"].forEach((k) => {
         const el = document.getElementById("vol-" + k);
@@ -14758,7 +14777,7 @@ try { document.addEventListener("DOMContentLoaded", bindMusicBetaTooltip); } cat
 setTimeout(bindMusicBetaTooltip, 800);
 
 (function setupVersionWatermark() {
-    var FALLBACK = "10.3.5";
+    var FALLBACK = "10.3.6";
     function setLabel(v) {
         if (!v) return;
         var el = document.getElementById("momento-version-watermark");
@@ -16282,6 +16301,7 @@ function syncScheduleQuestProgress() {
         if (q.expiresAt && q.expiresAt <= now) return;
         q.progress = Math.min(Number(q.target) || 0, done);
     });
+    try { updateQuestsBadge(); } catch (e) {}
 }
 
 function rollQuestsCore() {
@@ -16432,8 +16452,14 @@ function updateQuestsBadge() {
     const badge = document.getElementById("quests-fab-badge");
     if (!badge) return;
     const n = claimableQuestCount();
+    const changed = badge.textContent !== String(n);
     badge.textContent = String(n);
     badge.classList.toggle("show", n > 0);
+    if (changed && n > 0) {
+        badge.classList.remove("pop");
+        void badge.offsetWidth;
+        badge.classList.add("pop");
+    }
 }
 
 function toggleQuestsPanel(force) {
@@ -17783,3 +17809,6 @@ async function submitAcctForm(overlay) {
         _acctBusy = false;
     }
 }
+
+// Keep the quests badge honest when a quest expires or the day rolls over.
+try { setInterval(function () { try { updateQuestsBadge(); } catch (e) {} }, 30000); } catch (e) {}

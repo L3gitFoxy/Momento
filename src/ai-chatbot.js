@@ -3240,6 +3240,13 @@ function runSilentMomentoAction(act) {
             return { ok: true, message: "Recurring routine cleared." };
         }
 
+        const cap = (typeof AI_CAPABILITIES !== "undefined" && Array.isArray(AI_CAPABILITIES))
+            ? AI_CAPABILITIES.reduce((found, g) => found || (g.items || []).find(it => it.id === a), null)
+            : null;
+        if (cap && typeof cap.handler === "function") {
+            const msg = cap.handler(act);
+            return { ok: true, message: typeof msg === "string" ? msg : "" };
+        }
         return { ok: false, error: "unknown action", message: "I can't do that action yet." };
     } catch (e) {
         console.warn("silent action", e);

@@ -2018,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "momento"
-version = "10.3.5"
+version = "10.3.6"
 dependencies = [
  "chrono",
  "serde_json",

@@ -7180,6 +7180,15 @@ body.auth-visible .app-footer-links { display: none; }
   box-shadow: 0 2px 6px rgba(0,0,0,0.35);
 }
 .quests-fab-badge.show { display: inline-flex; }
+/* Squash and stretch: the badge pops when its number changes */
+.quests-fab-badge.pop { animation: fx-badge-pop 0.42s cubic-bezier(.2,.9,.3,1.2); }
+@keyframes fx-badge-pop {
+  0%   { transform: scale(1, 1); }
+  25%  { transform: scale(1.35, 0.72); }
+  55%  { transform: scale(0.82, 1.22); }
+  80%  { transform: scale(1.06, 0.97); }
+  100% { transform: scale(1, 1); }
+}
 body.auth-visible .quests-fab { display: none; }
 .quests-panel {
   position: fixed;
@@ -8973,6 +8982,22 @@ body.old-man-mode .sidebar-card:has([data-gamify="1"]) {
 }
 .now-playing-bar .np-controls #np-play-btn:hover {
     box-shadow: 0 10px 26px rgba(var(--fx-secondary-rgb), 0.65);
+}
+.now-playing-bar .np-controls button.np-skip {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+}
+.now-playing-bar .np-controls button.np-skip svg {
+    display: block;
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
 }
 .now-playing-bar .np-controls input[type="range"] {
     accent-color: var(--fx-primary);
@@ -13458,3 +13483,18 @@ input[type="range"]::-webkit-slider-thumb {
 .acct-close { position: absolute; top: 10px; right: 10px; margin: 0 !important; }
 .acct-form input { display: block; width: 100%; box-sizing: border-box; margin: 6px 0; padding: 9px; border-radius: 10px; }
 .acct-note { color: #ffd166; }
+
+/* Anticipation: a small pull back when a button is pressed */
+.btn-info:active,
+.np-controls button:active,
+.np-skip:active {
+  transform: scale(0.94);
+  transition-duration: 0.08s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quests-fab-badge.pop { animation: none; }
+  .btn-info:active,
+  .np-controls button:active,
+  .np-skip:active { transform: none; }
+}

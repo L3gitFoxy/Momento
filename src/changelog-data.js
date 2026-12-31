@@ -1,4 +1,12 @@
 /* Generated from docs/CHANGELOG.md by scripts/sync-changelog.js. Edit that file instead. */
+const CHANGELOG_10_3_6 = [
+    "Music starts and pauses the moment you press play",
+    "The quests button shows new rewards as soon as they are ready",
+    "Personal AI can open XP Boosters, the Timeline and Progress",
+    "Buttons respond to presses with a quick squash",
+    "Clearer previous and next buttons on the now-playing bar"
+];
+
 const CHANGELOG_10_3_5 = [
     "The library list shows the shuffled order, so you can see the whole library reshuffle"
 ];
@@ -132,6 +140,7 @@ const CHANGELOG_9_4_1 = [
 ];
 
 window.MOMENTO_CHANGELOG_LISTS = [
+    ["10.3.6", CHANGELOG_10_3_6],
     ["10.3.5", CHANGELOG_10_3_5],
     ["10.3.4", CHANGELOG_10_3_4],
     ["10.3.3", CHANGELOG_10_3_3],
